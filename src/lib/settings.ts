@@ -42,7 +42,9 @@ export async function loadSettings(): Promise<AppSettings> {
       typeof raw.activeProviderId === 'string' ? raw.activeProviderId : undefined,
     lastUsedModel,
     targetTabIds,
-    dangerMode: Boolean(raw.dangerMode),
+    // Strict boolean: a corrupt truthy string must NOT silently enable danger
+    // mode (fail-closed on a safety flag).
+    dangerMode: raw.dangerMode === true,
     maxSteps: typeof raw.maxSteps === 'number' && raw.maxSteps > 0 ? raw.maxSteps : 50,
   };
 }

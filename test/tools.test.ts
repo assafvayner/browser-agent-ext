@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest';
+import { TOOL_SCHEMAS } from '@/lib/agent/tools';
+
+describe('tool schemas (what the model sees)', () => {
+  it('has unique function names', () => {
+    const names = TOOL_SCHEMAS.map((t) => t.function.name);
+    expect(new Set(names).size).toBe(names.length);
+  });
+
+  it('every schema is well-formed: type, name, description, parameters', () => {
+    for (const t of TOOL_SCHEMAS) {
+      expect(t.type).toBe('function');
+      expect(t.function.name).toMatch(/^[a-z_][a-z0-9_]*$/);
+      expect(t.function.description.length).toBeGreaterThan(10);
+      expect(t.function.parameters.type).toBe('object');
+    }
+  });
+
+  it('every required field exists in properties (typo guard)', () => {
+    for (const t of TOOL_SCHEMAS) {
+      const props = (t.function.parameters.properties ?? {}) as Record<string, unknown>;
+      const required = (t.function.parameters.required ?? []) as string[];
+      for (const r of required) {
+        expect(Object.keys(props), `${t.function.name}: required "${r}" missing from properties`).toContain(r);
+      }
+    }
+  });
+
+  it('covers the core toolset', () => {
+    const names = new Set(TOOL_SCHEMAS.map((t) => t.function.name));
+    for (const expected of [
+      'list_tabs', 'open_tab', 'close_tab', 'navigate',
+      'get_page_snapshot', 'get_text', 'click', 'type_text',
+      'select_option', 'press_key', 'scroll', 'hover', 'wait_for',
+      'webfetch', 'webfetch_read',
+    ]) {
+      expect(names.has(expected), expected).toBe(true);
+    }
+  });
+});

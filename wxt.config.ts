@@ -8,7 +8,9 @@ export default defineConfig({
     name: 'Browser Agent Ext',
     description:
       'Open browser agent: chat + browser control powered by open models (Hugging Face Inference Providers, OpenRouter, or any OpenAI-compatible API).',
-    permissions: ['sidePanel', 'storage', 'tabs'],
+    // unlimitedStorage: the webfetch doc store can exceed the default 10MB
+    // quota (eviction bounds it, but large docs are legitimate).
+    permissions: ['sidePanel', 'storage', 'unlimitedStorage', 'tabs'],
     // Needed for CORS-free streaming to arbitrary provider endpoints (and webfetch later).
     host_permissions: ['<all_urls>'],
   },

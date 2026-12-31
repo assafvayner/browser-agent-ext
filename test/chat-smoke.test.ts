@@ -1,13 +1,17 @@
 /**
- * Live smoke test against the HF router. Skipped unless HF_TOKEN is set.
+ * Live smoke test against the HF router. Skipped unless HF_TOKEN is set
+ * (it IS skipped by default — a bare `pnpm test` makes no network calls).
  * Deliberately tiny: one request, small max_tokens, trivial tool.
- * Run: HF_TOKEN=... pnpm vitest run test/chat-smoke.test.ts
+ * Run: HF_TOKEN=... HF_MODEL=... pnpm vitest run test/chat-smoke.test.ts
  */
 import { describe, expect, it } from 'vitest';
 import { chatStream } from '../src/lib/providers';
 import type { ProviderConfig } from '../src/shared/types';
 
 const token = process.env.HF_TOKEN;
+// Model id is env-overridable; default matches the live router catalog id.
+// (D18: model names shouldn't be hardcoded — this is a test default only.)
+const model = process.env.HF_MODEL ?? 'Amazon-FMR/Ergo';
 const provider: ProviderConfig = {
   id: 'huggingface',
   kind: 'huggingface',
@@ -18,7 +22,7 @@ const provider: ProviderConfig = {
 };
 
 describe('chatStream (live)', () => {
-  it(
+  it.skipIf(!token)(
     'streams a tool call for a trivial tool',
     async () => {
       const tool = {
@@ -39,7 +43,7 @@ describe('chatStream (live)', () => {
 
       for await (const ev of chatStream({
         provider,
-        model: 'Amazon-FMR/Ergo',
+        model,
         messages: [
           { role: 'user', content: 'What time is it in Tel Aviv? Use the tool.' },
         ],

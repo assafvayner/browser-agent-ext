@@ -11,6 +11,8 @@ let signInState = $state<'idle' | 'waiting' | 'done' | 'error'>('idle');
 let signInInfo = $state<{ userCode: string; verificationUri: string } | null>(null);
 let signInError = $state('');
 let abortSignIn: AbortController | null = null;
+let dangerArmed = $state(false);
+let dangerInput = $state('');
 
 onMount(async () => {
   try {
@@ -21,13 +23,6 @@ onMount(async () => {
   }
 });
 
-async function useDefaults() {
-  const { DEFAULT_SETTINGS } = await import('@/shared/types');
-  settings = structuredClone(DEFAULT_SETTINGS);
-  loadError = '';
-  await persist();
-}
-
 async function persist() {
   if (!settings) return;
   await saveSettings(settings);
@@ -35,18 +30,20 @@ async function persist() {
   setTimeout(() => (saved = false), 1500);
 }
 
+async function useDefaults() {
+  const { DEFAULT_SETTINGS } = await import('@/shared/types');
+  settings = structuredClone(DEFAULT_SETTINGS);
+  loadError = '';
+  await persist();
+}
+
 function addCustomProvider() {
   if (!settings) return;
-  const n = settings.providers.filter((p) => p.kind === 'openai-compat').length + 1;
+  // M4 fix: collision-free id (count-based ids collide after deletion).
+  const id = `custom-${Date.now().toString(36)}`;
   settings.providers = [
     ...settings.providers,
-    {
-      id: `custom-${n}`,
-      kind: 'openai-compat',
-      name: `Local / custom ${n}`,
-      baseUrl: 'http://localhost:11434/v1',
-      enabled: true,
-    },
+    { id, kind: 'openai-compat', name: 'Local / custom endpoint', baseUrl: 'http://localhost:11434/v1', enabled: true },
   ];
   persist();
 }
@@ -64,19 +61,25 @@ async function signInWithHf() {
   abortSignIn = new AbortController();
   try {
     const token = await runDeviceFlow(
-      (info) => (signInInfo = info),
+      (info) => {
+        signInInfo = info;
+        // Open the verification page directly in a new tab.
+        chrome.tabs.create({ url: info.verificationUri, active: true });
+      },
       HF_OAUTH_CLIENT_ID || undefined,
       undefined,
       abortSignIn.signal,
     );
-    const hf = settings!.providers.find((p) => p.id === 'huggingface')!;
-    hf.oauth = {
-      accessToken: token.accessToken,
-      expiresAt: token.expiresAt,
-      scope: token.scope,
-      refreshToken: token.refreshToken,
-    };
-    hf.authMode = 'oauth';
+    const hf = settings!.providers.find((p) => p.id === 'huggingface');
+    if (hf) {
+      hf.oauth = {
+        accessToken: token.accessToken,
+        expiresAt: token.expiresAt,
+        scope: token.scope,
+        refreshToken: token.refreshToken,
+      };
+      hf.authMode = 'oauth';
+    }
     await persist();
     signInState = 'done';
   } catch (err) {
@@ -90,14 +93,47 @@ async function signInWithHf() {
 function cancelSignIn() {
   abortSignIn?.abort();
   signInState = 'idle';
+  signInInfo = null;
+}
+
+function onDangerToggle(e: Event) {
+  const cb = e.currentTarget as HTMLInputElement;
+  if (!settings) return;
+  if (cb.checked && !settings.dangerMode) {
+    // M2 fix: type-to-confirm gate (DESIGN §6), not a bare window.confirm.
+    cb.checked = false;
+    dangerArmed = true;
+    dangerInput = '';
+    return;
+  }
+  settings.dangerMode = cb.checked;
+  if (!cb.checked) dangerArmed = false;
+  persist();
+}
+
+function confirmDanger() {
+  if (!settings || dangerInput.trim() !== 'ENABLE') return;
+  settings.dangerMode = true;
+  dangerArmed = false;
+  dangerInput = '';
+  persist();
+}
+
+async function clearAllData() {
+  if (!confirm('Clear ALL local data (conversations, settings, cached fetches)? This cannot be undone.')) return;
+  await chrome.storage.local.clear();
+  location.reload();
 }
 </script>
 
 <main>
-  <h1>Browser Agent Ext — Settings</h1>
+  <header class="page-head">
+    <h1>Browser Agent Ext</h1>
+    <p class="muted">Settings are stored locally in your browser. Nothing is sent anywhere except your chosen model provider.</p>
+  </header>
 
   {#if loadError}
-    <section class="card">
+    <section class="card error-card">
       <p class="error">Failed to load settings: {loadError}</p>
       <p class="muted small">
         Environment: chrome={typeof chrome}, storage={typeof chrome !== 'undefined' ? typeof chrome.storage : 'n/a'},
@@ -108,55 +144,50 @@ function cancelSignIn() {
       </p>
       <button onclick={useDefaults}>Continue with defaults</button>
     </section>
-  {:else if !settings}
-    <p>Loading…</p>
   {/if}
 
   {#if settings}
     {#each settings.providers as p (p.id)}
       <section class="card">
-        <div class="row">
-          <input class="name" bind:value={p.name} onchange={persist} />
+        <div class="card-head">
+          <input class="name" bind:value={p.name} onchange={persist} aria-label="Provider name" />
           <span class="badge">{p.kind}</span>
           {#if p.kind === 'openai-compat'}
-            <button class="danger" onclick={() => removeProvider(p.id)}>Remove</button>
+            <button class="danger-link" onclick={() => removeProvider(p.id)}>Remove</button>
           {/if}
         </div>
 
         <label>
-          Base URL
+          <span>Base URL</span>
           <input type="text" bind:value={p.baseUrl} onchange={persist} />
         </label>
 
         {#if p.kind === 'huggingface'}
-          <div class="hf-auth">
-            <p class="muted">
-              {#if p.oauth?.accessToken}
-                Signed in with Hugging Face OAuth{p.oauth.expiresAt
-                  ? ` (expires ${new Date(p.oauth.expiresAt).toLocaleString()})`
+          <div class="auth-box">
+            {#if p.oauth?.accessToken}
+              <p class="status ok">
+                ✓ Signed in with Hugging Face OAuth{p.oauth.expiresAt
+                  ? ` — token expires ${new Date(p.oauth.expiresAt).toLocaleString()}`
                   : ''}.
-              {:else}
-                No Hugging Face credential yet.
-              {/if}
-            </p>
+              </p>
+            {:else}
+              <p class="status">Not signed in yet.</p>
+            {/if}
+
             {#if signInState === 'waiting'}
               <div class="device-flow">
-                {#if signInInfo}
-                  <p>
-                    1. Visit <a href={signInInfo.verificationUri} target="_blank" rel="noreferrer">{signInInfo.verificationUri}</a><br />
-                    2. Enter code: <strong class="code">{signInInfo.userCode}</strong>
-                  </p>
-                  <p class="muted">Waiting for you to approve…</p>
-                {:else}
-                  <p class="muted">Requesting device code…</p>
-                {/if}
-                <button onclick={cancelSignIn}>Cancel</button>
+                <p class="flow-step"><strong>1.</strong> The verification page opened in a new tab
+                  {#if signInInfo}(<a href={signInInfo.verificationUri} target="_blank" rel="noreferrer">open again</a>){/if}.
+                </p>
+                <p class="flow-step"><strong>2.</strong> Enter this code: <strong class="code">{signInInfo?.userCode ?? '…'}</strong></p>
+                <p class="muted small">3. Waiting for you to approve…</p>
+                <button class="ghost" onclick={cancelSignIn}>Cancel</button>
               </div>
             {:else}
               <div class="row">
-                <button onclick={signInWithHf}>Sign in with Hugging Face</button>
+                <button class="primary" onclick={signInWithHf}>Sign in with Hugging Face</button>
                 {#if !HF_OAUTH_CLIENT_ID}
-                  <span class="muted small">(needs OAuth client id — see docs/hf-oauth-setup.md)</span>
+                  <span class="muted small">needs OAuth client id — see docs/hf-oauth-setup.md</span>
                 {/if}
               </div>
             {/if}
@@ -166,17 +197,17 @@ function cancelSignIn() {
           </div>
 
           <label>
-            …or paste an HF token (fine-grained or classic)
-            <input type="password" bind:value={p.apiKey} onchange={persist} placeholder="hf_…" />
+            <span>…or paste an HF token (fine-grained or classic)</span>
+            <input type="password" bind:value={p.apiKey} onchange={persist} placeholder="hf_…" autocomplete="off" />
           </label>
         {:else}
           <label>
-            API key {p.kind === 'openai-compat' ? '(optional for local servers)' : ''}
-            <input type="password" bind:value={p.apiKey} onchange={persist} />
+            <span>API key{p.kind === 'openai-compat' ? ' (optional for local servers)' : ''}</span>
+            <input type="password" bind:value={p.apiKey} onchange={persist} autocomplete="off" />
           </label>
           {#if p.kind === 'openai-compat'}
             <label>
-              Model ids (comma-separated; leave empty to fetch from /models)
+              <span>Model ids (comma-separated; leave empty to fetch from /models)</span>
               <input
                 type="text"
                 value={p.models?.join(', ') ?? ''}
@@ -193,7 +224,8 @@ function cancelSignIn() {
     {/each}
 
     <section class="card">
-      <button onclick={addCustomProvider}>+ Add custom OpenAI-compatible endpoint</button>
+      <div class="card-head"><h2>Custom endpoints</h2></div>
+      <button onclick={addCustomProvider}>+ Add OpenAI-compatible endpoint</button>
       <p class="muted small">
         Works with Ollama, vLLM, llama.cpp server, LM Studio, etc. Type the URL explicitly —
         no localhost auto-detection.
@@ -201,10 +233,11 @@ function cancelSignIn() {
     </section>
 
     <section class="card">
-      <h2>Agent</h2>
-      <label>
-        Max steps per run
+      <div class="card-head"><h2>Agent behavior</h2></div>
+      <label class="inline">
+        <span>Max steps per run</span>
         <input
+          class="narrow"
           type="number"
           min="1"
           max="200"
@@ -215,28 +248,39 @@ function cancelSignIn() {
           }}
         />
       </label>
-      <label class="danger-toggle">
-        <input
-          type="checkbox"
-          checked={settings.dangerMode}
-          onchange={(e) => {
-            const cb = e.currentTarget as HTMLInputElement;
-            if (cb.checked && !confirm('Danger mode: the agent will act WITHOUT confirmations.\n\nThe denylist and target-tab scoping still apply.\n\nEnable?')) {
-              cb.checked = false;
-              return;
-            }
-            settings.dangerMode = cb.checked;
-            persist();
-          }}
-        />
-        <span>
-          <strong>⚠ Dangerously skip permissions</strong><br />
-          <span class="muted small">
-            Bypasses confirmation prompts only. Denylist and target-tab scoping still apply.
-            Every action is still shown in the timeline.
+
+      <div class="danger-zone">
+        <label class="inline toggle">
+          <input type="checkbox" checked={settings.dangerMode} onchange={onDangerToggle} />
+          <span>
+            <strong>⚠ Dangerously skip permissions</strong><br />
+            <span class="muted small">
+              Bypasses confirmation prompts only. The denylist and target-tab scoping still
+              apply. Every action is still shown in the timeline.
+            </span>
           </span>
-        </span>
-      </label>
+        </label>
+        {#if dangerArmed}
+          <div class="danger-confirm">
+            <p>Type <strong>ENABLE</strong> to turn on danger mode:</p>
+            <div class="row">
+              <input type="text" bind:value={dangerInput} placeholder="ENABLE"
+                onkeydown={(e) => e.key === 'Enter' && confirmDanger()} />
+              <button class="primary danger-btn" disabled={dangerInput.trim() !== 'ENABLE'} onclick={confirmDanger}>Enable</button>
+              <button class="ghost" onclick={() => { dangerArmed = false; dangerInput = ''; }}>Cancel</button>
+            </div>
+          </div>
+        {/if}
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2>Data</h2></div>
+      <p class="muted small">
+        Keys and tokens are stored in <code>chrome.storage.local</code> — unencrypted, on this
+        device only. Conversations and fetched documents are local too.
+      </p>
+      <button class="danger-link" onclick={clearAllData}>Clear all local data…</button>
     </section>
 
     {#if saved}
@@ -247,34 +291,46 @@ function cancelSignIn() {
 
 <style>
   main {
-    max-width: 640px;
-    margin: 24px auto;
-    padding: 0 16px;
+    max-width: 680px;
+    margin: 32px auto;
+    padding: 0 20px 60px;
   }
 
-  h1 {
-    font-size: 20px;
+  .page-head h1 {
+    font-size: 22px;
+    margin: 0 0 4px;
+  }
+
+  .page-head p {
+    margin: 0 0 20px;
   }
 
   .card {
     border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 14px;
-    margin-bottom: 14px;
+    border-radius: 12px;
+    padding: 18px;
+    margin-bottom: 16px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
+    background: color-mix(in srgb, var(--bg) 96%, var(--fg));
   }
 
-  .row {
+  .card-head {
     display: flex;
-    gap: 8px;
+    gap: 10px;
     align-items: center;
+  }
+
+  .card-head h2 {
+    font-size: 15px;
+    margin: 0;
   }
 
   .name {
     flex: 1;
     font-weight: 600;
+    font-size: 15px;
   }
 
   .badge {
@@ -282,46 +338,102 @@ function cancelSignIn() {
     color: var(--muted);
     border: 1px solid var(--border);
     border-radius: 999px;
-    padding: 2px 8px;
+    padding: 2px 10px;
+    white-space: nowrap;
   }
 
   label {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 5px;
     font-size: 13px;
     color: var(--muted);
+  }
+
+  label.inline {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    color: var(--fg);
   }
 
   label input {
     width: 100%;
   }
 
-  .muted {
-    color: var(--muted);
+  label.inline input.narrow {
+    width: 90px;
   }
 
-  .small {
-    font-size: 12px;
-  }
-
-  .error {
-    color: var(--error);
-  }
-
-  .danger {
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: none;
-    color: var(--error);
-    padding: 4px 10px;
+  .row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
   }
 
   button {
-    padding: 7px 12px;
-    border-radius: 6px;
+    padding: 8px 14px;
+    border-radius: 8px;
     border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
   }
+
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    font-weight: 600;
+  }
+
+  button.primary:disabled {
+    opacity: 0.5;
+  }
+
+  button.ghost {
+    background: none;
+    border-color: transparent;
+    color: var(--muted);
+  }
+
+  .danger-link {
+    background: none;
+    border: none;
+    color: var(--error);
+    padding: 4px 6px;
+    font-size: 13px;
+  }
+
+  .muted { color: var(--muted); }
+  .small { font-size: 12.5px; }
+  .error { color: var(--error); }
+
+  .error-card {
+    border-color: var(--error);
+  }
+
+  .auth-box {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .status { margin: 0; font-size: 13px; }
+  .status.ok { color: #16a34a; }
+
+  .device-flow {
+    border-top: 1px dashed var(--border);
+    padding-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .flow-step { margin: 0; font-size: 13px; }
 
   .code {
     font-family: ui-monospace, monospace;
@@ -329,29 +441,46 @@ function cancelSignIn() {
     letter-spacing: 2px;
   }
 
-  .device-flow {
-    border: 1px dashed var(--border);
-    border-radius: 8px;
-    padding: 10px;
-  }
-
-  .saved {
-    color: green;
-  }
-
-  h2 {
-    font-size: 15px;
-    margin: 0;
-  }
-
-  .danger-toggle {
-    flex-direction: row;
-    align-items: flex-start;
+  .danger-zone {
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+    display: flex;
+    flex-direction: column;
     gap: 10px;
   }
 
-  .danger-toggle input {
+  .toggle {
+    align-items: flex-start;
+  }
+
+  .toggle input {
     width: auto;
     margin-top: 3px;
+  }
+
+  .danger-confirm {
+    border: 1px solid var(--error);
+    border-radius: 10px;
+    padding: 12px;
+  }
+
+  .danger-confirm p { margin: 0 0 8px; font-size: 13px; }
+
+  .danger-btn {
+    background: var(--error);
+    border-color: var(--error);
+  }
+
+  .saved {
+    color: #16a34a;
+    font-size: 13px;
+    margin: 0;
+  }
+
+  code {
+    font-size: 12px;
+    background: color-mix(in srgb, var(--fg) 8%, transparent);
+    padding: 1px 5px;
+    border-radius: 4px;
   }
 </style>

@@ -55,4 +55,28 @@ describe('parseSse', () => {
     const events = await collect(['data: crlf\r\n\r\n']);
     expect(events).toEqual(['crlf']);
   });
+
+  it('reassembles a multi-byte UTF-8 codepoint split across chunks', async () => {
+    // 'é' is 0xC3 0xA9 — split the byte stream between its two bytes.
+    const bytes = new TextEncoder().encode('data: café\n\n');
+    const splitAt = bytes.findIndex((b, i) => i > 5 && b === 0xc3); // the é lead byte
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, splitAt));
+        controller.enqueue(bytes.slice(splitAt));
+        controller.close();
+      },
+    });
+    const events: string[] = [];
+    for await (const d of parseSse(new Response(stream))) events.push(d);
+    expect(events).toEqual(['café']);
+  });
+
+  it('throws when the response has no body', async () => {
+    // undici's Response(null) still yields an (empty) body stream, so stub the
+    // null-body case directly — that's what parseSse guards against.
+    // parseSse is an async generator: the throw surfaces on first iteration.
+    const gen = parseSse({ body: null } as unknown as Response);
+    await expect(gen.next()).rejects.toThrow(/no body/i);
+  });
 });

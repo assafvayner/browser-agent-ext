@@ -33,6 +33,7 @@ let history = $state<ChatMessage[]>([]);
 let targetTab = $state<TabInfo | null>(null);
 let confirmResolver: ((ok: boolean) => void) | null = null;
 let bootError = $state('');
+let modelsGen = 0;
 
 onMount(async () => {
   try {
@@ -84,18 +85,38 @@ async function designateCurrentTab() {
   if (!settings) return;
   const res = (await chrome.runtime.sendMessage({ type: 'tabs:getActive' })) as BgToPanel;
   if (res.type !== 'tabs:active' || !res.tab) return;
+  // M6 fix: disengage the overlay on the previous target so stale badges
+  // don't linger on pages the agent no longer controls.
+  if (targetTab && targetTab.id !== res.tab.id) {
+    await chrome.runtime.sendMessage({ type: 'overlay:disengage', tabId: targetTab.id }).catch(() => {});
+  }
   if (!settings.targetTabIds.includes(res.tab.id)) {
     settings.targetTabIds = [...settings.targetTabIds, res.tab.id];
-    await saveSettings(settings);
+    await saveQuietly();
   }
   targetTab = res.tab;
   // Engage the overlay so the agent's presence is visible even while idle (D17).
   await chrome.runtime.sendMessage({ type: 'overlay:engage', tabId: res.tab.id });
+  if (settings.dangerMode) {
+    await chrome.runtime
+      .sendMessage({ type: 'overlay:status', tabId: res.tab.id, text: '⚠ Danger mode: confirmations skipped' })
+      .catch(() => {});
+  }
+}
+
+/** Fire-and-forget save that can't become an unhandled rejection (L2). */
+async function saveQuietly() {
+  try {
+    if (settings) await saveSettings(settings);
+  } catch (err) {
+    console.warn('[browser-agent-ext] settings save failed:', err);
+  }
 }
 
 async function refreshModels() {
   const provider = activeProvider();
   if (!provider || !settings) return;
+  const gen = ++modelsGen; // L2 fix: discard stale responses when switching providers fast
   models = [];
   modelError = '';
   selectedModel = '';
@@ -105,12 +126,14 @@ async function refreshModels() {
   }
   modelsLoading = true;
   try {
-    models = await listModels(provider);
+    const list = await listModels(provider);
+    if (gen !== modelsGen) return;
+    models = list;
     selectedModel = pickDefaultModel(models, settings.lastUsedModel[provider.id]) ?? '';
   } catch (err) {
-    modelError = (err as Error).message;
+    if (gen === modelsGen) modelError = (err as Error).message;
   } finally {
-    modelsLoading = false;
+    if (gen === modelsGen) modelsLoading = false;
   }
 }
 
@@ -121,7 +144,7 @@ function onProviderChange() {
 function onModelChange() {
   if (!settings || !selectedModel) return;
   settings.lastUsedModel[settings.activeProviderId!] = selectedModel;
-  saveSettings(settings);
+  saveQuietly();
 }
 
 async function send() {
@@ -183,7 +206,7 @@ async function send() {
     abort = null;
     confirmResolver = null;
     settings.lastUsedModel[provider.id] = selectedModel;
-    saveSettings(settings);
+    saveQuietly();
   }
 
   function applyEvent(ev: RunEvent) {
@@ -237,6 +260,11 @@ async function send() {
 function stop() {
   abort?.abort();
   confirmResolver?.(false);
+  confirmResolver = null;
+  // L2 fix: don't leave a stuck Approve/Deny card behind.
+  items = items.map((it) =>
+    it.kind === 'tool' && it.status === 'confirm' ? { ...it, status: 'denied' as const } : it,
+  );
 }
 
 function resolveConfirm(ok: boolean) {
@@ -299,6 +327,10 @@ function argsPreview(argsText: string): string {
     <div class="setupbar">
       <p class="error small">Startup failed: {bootError}</p>
     </div>
+  {/if}
+
+  {#if settings?.dangerMode}
+    <div class="dangerbar">⚠ Danger mode — the agent acts without confirmations</div>
   {/if}
 
   {#if modelError}
@@ -434,6 +466,14 @@ function argsPreview(argsText: string): string {
     align-items: center;
     padding: 6px 8px;
     border-bottom: 1px solid var(--border);
+  }
+
+  .dangerbar {
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #fff;
+    background: #b91c1c;
   }
 
   .setupbar button {

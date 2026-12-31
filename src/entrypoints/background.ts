@@ -5,12 +5,17 @@
  * in the side panel.
  */
 import type { BgToPanel, PanelToBg, TabInfo, ContentRequest } from '@/shared/protocol';
-import { DEFAULT_SETTINGS, type AppSettings } from '@/shared/types';
 import { check } from '@/lib/policy';
+import { loadSettings, saveSettings } from '@/lib/settings';
+import {
+  evictDocs,
+  pageText,
+  searchExcerpts,
+  type StoredDoc,
+} from '@/lib/webfetch';
 
 const AGENT_TABS_KEY = 'agentOwnedTabIds';
 const FETCHES_KEY = 'webfetchDocs';
-const MAX_FETCH_DOCS = 10;
 const MAX_FETCH_BYTES = 2_000_000;
 const WEBFETCH_EXCERPT_DEFAULT = 4000;
 
@@ -19,6 +24,32 @@ export default defineBackground(() => {
     chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
   });
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+
+  // H3 fix: tab ids are reused across sessions/tabs. Prune grants when a tab
+  // goes away, and clear everything on browser startup (ids are meaningless
+  // after a restart, so stale grants could otherwise hand the agent access
+  // to an unrelated tab that inherits a recycled id).
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    void (async () => {
+      const owned = await loadAgentTabs();
+      if (owned.delete(tabId)) {
+        await chrome.storage.local.set({ [AGENT_TABS_KEY]: [...owned] });
+      }
+      const settings = await loadSettings();
+      if (settings.targetTabIds.includes(tabId)) {
+        settings.targetTabIds = settings.targetTabIds.filter((id) => id !== tabId);
+        await saveSettings(settings);
+      }
+    })();
+  });
+  chrome.runtime.onStartup.addListener(() => {
+    void chrome.storage.local.remove(AGENT_TABS_KEY);
+    void (async () => {
+      const settings = await loadSettings();
+      settings.targetTabIds = [];
+      await saveSettings(settings);
+    })();
+  });
 
   chrome.runtime.onMessage.addListener((msg: PanelToBg, _sender, sendResponse) => {
     handleMessage(msg)
@@ -30,14 +61,11 @@ export default defineBackground(() => {
   });
 });
 
-async function loadSettings(): Promise<AppSettings> {
-  const stored = await chrome.storage.local.get('settings');
-  return { ...structuredClone(DEFAULT_SETTINGS), ...(stored['settings'] ?? {}) };
-}
-
 async function loadAgentTabs(): Promise<Set<number>> {
   const stored = await chrome.storage.local.get(AGENT_TABS_KEY);
-  return new Set((stored[AGENT_TABS_KEY] as number[] | undefined) ?? []);
+  const raw = stored[AGENT_TABS_KEY];
+  const ids = Array.isArray(raw) ? (raw as unknown[]).filter((t): t is number => typeof t === 'number') : [];
+  return new Set(ids);
 }
 
 async function handleMessage(msg: PanelToBg): Promise<BgToPanel> {
@@ -102,12 +130,22 @@ async function executeTool(
     }
   }
 
+  // H1 fix: close_tab is judged against the tab being CLOSED, not the target.
+  let actionTabId: number | undefined;
+  let actionTabOwned: boolean | undefined;
+  if (name === 'close_tab' && args.tabId !== undefined) {
+    actionTabId = Number(args.tabId);
+    actionTabOwned = owned.has(actionTabId);
+  }
+
   const decision = check({
     settings,
     toolName: name,
     args,
     targetTabId,
     agentOwnedTab: targetTabId !== undefined && owned.has(targetTabId),
+    actionTabId,
+    actionTabOwned,
     url,
   });
 
@@ -163,9 +201,9 @@ async function runTool(
       return { closed: args.tabId };
     }
     case 'navigate': {
-      const tabId = args.tabId !== undefined ? Number(args.tabId) : targetTabId;
-      if (tabId === undefined) throw new Error('No tab to navigate (no target tab designated)');
-      await chrome.tabs.update(tabId, { url: String(args.url) });
+      // M1 fix: navigate always targets the designated tab; no arbitrary tabId.
+      if (targetTabId === undefined) throw new Error('No target tab designated');
+      await chrome.tabs.update(targetTabId, { url: String(args.url) });
       return { navigating: args.url };
     }
     case 'webfetch':
@@ -287,15 +325,14 @@ async function webfetch(url: string, maxChars: number): Promise<RunResult> {
   }
 
   const fetchId = `fetch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  const doc = { fetchId, url: res.url || url, title, totalChars: text.length, text, fetchedAt: Date.now() };
+  const doc: StoredDoc = { fetchId, url: res.url || url, title, totalChars: text.length, text, fetchedAt: Date.now() };
 
-  // Bounded store: keep the most recent MAX_FETCH_DOCS.
+  // M3 fix: evict by count AND cumulative size before writing.
   const stored = await chrome.storage.local.get(FETCHES_KEY);
-  const docs = ((stored[FETCHES_KEY] as Record<string, unknown>) ?? {}) as Record<string, unknown>;
+  const docs = ((stored[FETCHES_KEY] as Record<string, StoredDoc>) ?? {}) as Record<string, StoredDoc>;
   docs[fetchId] = doc;
-  const keys = Object.keys(docs);
-  for (const k of keys.slice(0, Math.max(0, keys.length - MAX_FETCH_DOCS))) delete docs[k];
-  await chrome.storage.local.set({ [FETCHES_KEY]: docs });
+  const evicted = evictDocs(docs);
+  await chrome.storage.local.set({ [FETCHES_KEY]: evicted });
 
   return {
     fetchId,
@@ -309,40 +346,15 @@ async function webfetch(url: string, maxChars: number): Promise<RunResult> {
 
 async function webfetchRead(fetchId: string, args: Record<string, unknown>): Promise<RunResult> {
   const stored = await chrome.storage.local.get(FETCHES_KEY);
-  const docs = ((stored[FETCHES_KEY] as Record<string, unknown>) ?? {}) as Record<string, Record<string, unknown>>;
+  const docs = ((stored[FETCHES_KEY] as Record<string, StoredDoc>) ?? {}) as Record<string, StoredDoc>;
   const doc = docs[fetchId];
-  if (!doc) throw new Error(`webfetch_read: unknown fetchId "${fetchId}" (documents are evicted after ${MAX_FETCH_DOCS} fetches)`);
-  const text = String(doc.text ?? '');
+  if (!doc) throw new Error(`webfetch_read: unknown fetchId "${fetchId}" (documents are evicted when the store overflows)`);
+  const text = doc.text ?? '';
 
   if (typeof args.query === 'string' && args.query.length > 0) {
-    const q = args.query.toLowerCase();
-    const excerpts: string[] = [];
-    let from = 0;
-    while (excerpts.length < 5) {
-      const idx = text.toLowerCase().indexOf(q, from);
-      if (idx === -1) break;
-      excerpts.push(`[offset ${idx}] …${text.slice(Math.max(0, idx - 100), idx + q.length + 200)}…`);
-      from = idx + q.length;
-    }
-    return {
-      fetchId,
-      query: args.query,
-      matches: excerpts.length,
-      excerpts,
-      truncated: text.toLowerCase().split(q).length - 1 > excerpts.length,
-    };
+    return { fetchId, ...searchExcerpts(text, args.query) };
   }
-
-  const offset = Number(args.offset ?? 0);
-  const limit = Math.min(Number(args.limitChars ?? 4000), 20_000);
-  return {
-    fetchId,
-    offset,
-    returnedChars: Math.min(limit, text.length - offset),
-    totalChars: text.length,
-    text: text.slice(offset, offset + limit),
-    hasMore: offset + limit < text.length,
-  };
+  return { fetchId, ...pageText(text, args.offset, args.limitChars ?? 4000) };
 }
 
 function stringify(result: unknown): string {

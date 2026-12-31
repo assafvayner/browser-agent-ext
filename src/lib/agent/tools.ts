@@ -55,13 +55,10 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
     type: 'function',
     function: {
       name: 'navigate',
-      description: 'Navigate a tab to a URL.',
+      description: 'Navigate the target tab to a URL.',
       parameters: {
         type: 'object',
-        properties: {
-          tabId: { type: 'integer', description: 'Tab id (defaults to the target tab)' },
-          url: { type: 'string' },
-        },
+        properties: { url: { type: 'string' } },
         required: ['url'],
       },
     },
@@ -208,11 +205,3 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   },
 ];
 
-/** Tools whose execution happens in the content script of a tab. */
-export const CONTENT_TOOLS = new Set([
-  'get_page_snapshot', 'get_text', 'click', 'type_text', 'select_option',
-  'press_key', 'scroll', 'hover', 'wait_for',
-]);
-
-/** Tools that operate on a specific tab. */
-export const TAB_TOOLS = new Set(['navigate', 'screenshot']);

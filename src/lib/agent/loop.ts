@@ -125,7 +125,7 @@ export async function runAgent(opts: AgentRunOptions): Promise<string> {
           messages.push(toolMsg(call.id, name, 'User denied this action.'));
           continue;
         }
-        res = await executeViaBg({ ...call, }, opts.targetTabId(), true);
+        res = await executeViaBg({ ...call }, opts.targetTabId(), true);
       }
 
       if (res.type === 'tool:result') {
@@ -135,6 +135,24 @@ export async function runAgent(opts: AgentRunOptions): Promise<string> {
         const msg = res.type === 'error' ? res.message : 'Unexpected response';
         onEvent({ type: 'error', message: msg });
         messages.push(toolMsg(call.id, name, `ERROR: ${msg}`));
+      }
+    }
+
+    // Last allowed step: give the model one final tool-less turn so the tool
+    // results above actually reach it (otherwise they're computed and dropped).
+    if (step === maxSteps) {
+      for await (const ev of chatStream({ provider, model, messages, signal })) {
+        if (ev.type === 'delta') {
+          textDelta = '';
+          textDelta += ev.text;
+          onEvent({ type: 'assistant_delta', text: ev.text });
+        } else if (ev.type === 'done') {
+          onEvent({ type: 'done', reason: ev.finishReason ?? 'completed' });
+          return textDelta || finalText;
+        } else if (ev.type === 'error') {
+          onEvent({ type: 'error', message: ev.message });
+          return finalText;
+        }
       }
     }
   }

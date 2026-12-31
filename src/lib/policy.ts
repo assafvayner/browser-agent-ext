@@ -2,6 +2,9 @@
  * Permission gate (DESIGN §6). Every tool execution funnels through check().
  * v1 = coarse "mostly full access" mode; the danger toggle (D6) removes
  * confirmations but never the denylist or target-tab scoping.
+ *
+ * Gate context carries the *effective* tab per action (H1 fix): close_tab is
+ * judged against args.tabId's ownership, not the target tab's.
  */
 
 import type { AppSettings } from '@/shared/types';
@@ -23,33 +26,61 @@ const DENYLIST_PREFIXES = [
 /** Tools that always require confirmation outside danger mode. */
 const CONFIRM_TOOLS = new Set(['execute_script']);
 
+/** Tools whose args.url must pass the denylist + scheme check (H2 fix). */
+const URL_ARG_TOOLS = new Set(['navigate', 'open_tab']);
+
+/** Tools that require a designated (or agent-owned) target tab. */
+const SCOPED_TOOLS = new Set([
+  'get_page_snapshot', 'get_text', 'click', 'type_text', 'select_option',
+  'press_key', 'scroll', 'hover', 'wait_for', 'navigate',
+]);
+
 export interface GateContext {
   settings: AppSettings;
   toolName: string;
   args: Record<string, unknown>;
-  /** The tab the action would execute in (if any). */
+  /** The agent's designated target tab (if any). */
   targetTabId?: number;
-  /** True if the agent opened this tab itself (inherits access). */
+  /** True if the target tab was opened by the agent (inherits access). */
   agentOwnedTab?: boolean;
+  /**
+   * The tab this action actually acts on. For close_tab this is args.tabId
+   * (NOT the target tab — H1 fix). Undefined for tab-less tools.
+   */
+  actionTabId?: number;
+  /** True if actionTab was opened by the agent. */
+  actionTabOwned?: boolean;
+  /** Current URL of the target/action tab, for denylist checks. */
   url?: string;
 }
 
-export function check(ctx: GateContext): Decision {
-  const { settings, toolName, args, targetTabId, agentOwnedTab, url } = ctx;
+/** True if a URL is on the denylist (prefix match on origin-ish prefixes). */
+export function isDeniedUrl(url: string): boolean {
+  return DENYLIST_PREFIXES.some((prefix) => url.startsWith(prefix) || url.includes(prefix));
+}
 
-  // 1. Denylist (always).
-  if (url) {
-    for (const prefix of DENYLIST_PREFIXES) {
-      if (url.startsWith(prefix) || url.includes(prefix)) {
-        return { allow: false, reason: `Blocked by denylist: ${prefix}` };
-      }
-    }
+/** True if the URL is fetchable/navigable by the agent (http/https only). */
+export function isHttpUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url);
+}
+
+export function check(ctx: GateContext): Decision {
+  const { settings, toolName, args, targetTabId, agentOwnedTab, actionTabOwned, url } = ctx;
+
+  // 1. Denylist + scheme restrictions (always, regardless of danger mode).
+  if (url && isDeniedUrl(url)) {
+    return { allow: false, reason: `Blocked by denylist: ${url}` };
   }
-  if (toolName === 'navigate' && typeof args.url === 'string') {
-    for (const prefix of DENYLIST_PREFIXES) {
-      if (args.url.startsWith(prefix)) {
-        return { allow: false, reason: `Blocked by denylist: ${prefix}` };
-      }
+  if (URL_ARG_TOOLS.has(toolName)) {
+    const u = typeof args.url === 'string' ? args.url : '';
+    if (!u) {
+      return { allow: false, reason: `${toolName} requires a url argument` };
+    }
+    if (isDeniedUrl(u)) {
+      return { allow: false, reason: `Blocked by denylist: ${u}` };
+    }
+    if (!isHttpUrl(u)) {
+      return { allow: false, reason: `${toolName}: only http(s) URLs are allowed` };
     }
   }
 
@@ -58,17 +89,14 @@ export function check(ctx: GateContext): Decision {
     return { allow: 'confirm', reason: `${toolName} always requires confirmation` };
   }
 
-  // 3. Closing tabs the agent didn't open.
-  if (toolName === 'close_tab' && !agentOwnedTab && !settings.dangerMode) {
+  // 3. Closing tabs the agent didn't open — judged against the CLOSING tab (H1 fix).
+  if (toolName === 'close_tab' && !actionTabOwned && !settings.dangerMode) {
     return { allow: 'confirm', reason: 'Closing a tab the agent did not open' };
   }
 
-  // 4. Target-tab scoping for page actions (always — defines *what* it may touch).
-  const pageTools = new Set([
-    'get_page_snapshot', 'click', 'type_text', 'select_option', 'press_key',
-    'scroll', 'hover', 'wait_for', 'read_selection', 'screenshot', 'get_text',
-  ]);
-  if (pageTools.has(toolName)) {
+  // 4. Target-tab scoping for page actions + navigation (M1 fix: navigate is
+  //    scoped too; it no longer accepts an arbitrary args.tabId).
+  if (SCOPED_TOOLS.has(toolName)) {
     if (targetTabId === undefined) {
       return { allow: false, reason: 'No target tab designated — use "Let agent use this tab"' };
     }

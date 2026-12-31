@@ -386,11 +386,17 @@ class Overlay {
   private highlight: HTMLDivElement;
   private badge: HTMLDivElement;
   private engaged = false;
+  private reattachObserver: MutationObserver | null = null;
 
   constructor() {
     this.host = document.createElement('div');
     this.host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
-    this.shadow = this.host.attachShadow({ mode: 'open' });
+    // M5 fix: closed shadow root (page JS can't rewrite badge/ghost contents).
+    // Full protection is impossible from an isolated-world content script —
+    // the host element itself can still be removed by page JS — so we also
+    // watch for removal and re-attach. The overlay remains ADVISORY, not a
+    // trust anchor (DESIGN §6/§7).
+    this.shadow = this.host.attachShadow({ mode: 'closed' });
     this.shadow.innerHTML = `
       <style>
         .ghost { position:fixed; width:22px; height:22px; margin:-3px 0 0 -3px;
@@ -422,6 +428,16 @@ class Overlay {
       chrome.runtime.sendMessage({ type: 'overlay:stopRequested' });
     });
     document.documentElement.appendChild(this.host);
+
+    // M5 fix: re-attach if page JS removes the host.
+    let reattaching = false;
+    this.reattachObserver = new MutationObserver(() => {
+      if (reattaching || this.host.isConnected) return;
+      reattaching = true;
+      document.documentElement.appendChild(this.host);
+      setTimeout(() => (reattaching = false), 100);
+    });
+    this.reattachObserver.observe(document.documentElement, { childList: true, subtree: true });
   }
 
   cue(cue: OverlayCue | RectCue) {
