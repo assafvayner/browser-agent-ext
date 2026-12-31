@@ -8,7 +8,12 @@ let settings = $state<AppSettings | null>(null);
 let loadError = $state('');
 let saved = $state(false);
 let signInState = $state<'idle' | 'waiting' | 'done' | 'error'>('idle');
-let signInInfo = $state<{ userCode: string; verificationUri: string; expiresAt: number } | null>(null);
+let signInInfo = $state<{
+  userCode: string;
+  verificationUri: string;
+  verificationUriComplete?: string;
+  expiresAt: number;
+} | null>(null);
 let signInError = $state('');
 let abortSignIn: AbortController | null = null;
 let dangerArmed = $state(false);
@@ -76,7 +81,9 @@ async function signInWithHf() {
             setTimeout(() => (copied = false), 3000);
           })
           .catch(() => {});
-        chrome.tabs.create({ url: info.verificationUri, active: true });
+        // Prefer the RFC 8628 complete URI (code pre-filled) when the server
+        // provides one; HF doesn't today — see docs/hf-device-prefill-proposal.md.
+        chrome.tabs.create({ url: info.verificationUriComplete ?? info.verificationUri, active: true });
       },
       HF_OAUTH_CLIENT_ID || undefined,
       undefined,
@@ -196,7 +203,7 @@ async function clearAllData() {
             {#if signInState === 'waiting'}
               <div class="device-flow">
                 <p class="flow-step"><strong>1.</strong> The verification page opened in a new tab
-                  {#if signInInfo}(<a href={signInInfo.verificationUri} target="_blank" rel="noreferrer">open again</a>){/if}.
+                  {#if signInInfo}(<a href={signInInfo.verificationUriComplete ?? signInInfo.verificationUri} target="_blank" rel="noreferrer">open again</a>){/if}.
                 </p>
                 <p class="flow-step">
                   <strong>2.</strong> Enter this code: <strong class="code">{signInInfo?.userCode ?? '…'}</strong>
