@@ -8,6 +8,7 @@ import { applyTheme } from '@/lib/theme';
 let settings = $state<AppSettings | null>(null);
 let loadError = $state('');
 let saved = $state(false);
+let saveError = $state('');
 let signInState = $state<'idle' | 'waiting' | 'done' | 'error'>('idle');
 let signInInfo = $state<{ userCode: string; verificationUri: string; expiresAt: number } | null>(null);
 let signInError = $state('');
@@ -27,9 +28,15 @@ onMount(async () => {
 
 async function persist() {
   if (!settings) return;
-  await saveSettings(settings);
-  saved = true;
-  setTimeout(() => (saved = false), 1500);
+  try {
+    await saveSettings(settings);
+    saveError = '';
+    saved = true;
+    setTimeout(() => (saved = false), 1500);
+  } catch (err) {
+    console.error('[browser-agent-ext] settings save failed:', err);
+    saveError = String((err as Error)?.message ?? err);
+  }
 }
 
 async function useDefaults() {
@@ -334,6 +341,9 @@ async function clearAllData() {
 
     {#if saved}
       <p class="saved">Saved ✓</p>
+    {/if}
+    {#if saveError}
+      <p class="error">Failed to save settings: {saveError}</p>
     {/if}
   {/if}
 </main>

@@ -8,6 +8,18 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /**
+ * Deep-copy settings into a plain, storage-safe object.
+ *
+ * Deliberately JSON-based, NOT structuredClone: callers pass live Svelte 5
+ * `$state` proxies, and structuredClone on those has been observed to throw
+ * "#<Object> could not be cloned" (the OAuth-flow save failure). Settings is
+ * entirely JSON-safe data, so a round-trip is equivalent here.
+ */
+function snapshot<T>(obj: T): T {
+  return JSON.parse(JSON.stringify(obj)) as T;
+}
+
+/**
  * Load settings, defensively. Storage may contain values written by older
  * (buggier) versions or corrupted shapes; we validate field-by-field and
  * fall back to defaults for anything invalid instead of throwing — a hung
@@ -19,14 +31,14 @@ export async function loadSettings(): Promise<AppSettings> {
   const raw: unknown = stored[SETTINGS_KEY];
 
   if (raw === undefined || raw === null) {
-    return structuredClone(DEFAULT_SETTINGS);
+    return snapshot(DEFAULT_SETTINGS);
   }
   if (!isPlainObject(raw)) {
     console.warn(
       '[browser-agent-ext] stored settings is not an object; using defaults. Raw:',
       snippet(raw),
     );
-    return structuredClone(DEFAULT_SETTINGS);
+    return snapshot(DEFAULT_SETTINGS);
   }
 
   const providers = sanitizeProviders(raw.providers);
@@ -59,13 +71,13 @@ function sanitizeProviders(value: unknown): ProviderConfig[] {
         snippet(value),
       );
     }
-    return structuredClone(DEFAULT_SETTINGS.providers);
+    return snapshot(DEFAULT_SETTINGS.providers);
   }
   const valid = value.filter(
     (p) => isPlainObject(p) && typeof (p as Record<string, unknown>).id === 'string',
   ) as ProviderConfig[];
   // Never return an empty provider list if we had defaults to fall back on.
-  if (valid.length === 0) return structuredClone(DEFAULT_SETTINGS.providers);
+  if (valid.length === 0) return snapshot(DEFAULT_SETTINGS.providers);
   return valid.map((p) => ({ ...p }));
 }
 
@@ -79,9 +91,9 @@ function snippet(v: unknown): string {
 }
 
 export async function saveSettings(settings: AppSettings): Promise<void> {
-  // Clone before storing: the caller's object may be a Svelte $state proxy;
-  // structuredClone yields a clean, dependency-free snapshot.
-  await chrome.storage.local.set({ [SETTINGS_KEY]: structuredClone(settings) });
+  // Snapshot before storing: the caller's object may be a Svelte $state proxy
+  // (see snapshot() — structuredClone is not safe on those).
+  await chrome.storage.local.set({ [SETTINGS_KEY]: snapshot(settings) });
 }
 
 export function getProvider(settings: AppSettings, id: string): ProviderConfig | undefined {
