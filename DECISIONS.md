@@ -92,6 +92,10 @@ implementations (gate entries kept for the future tools).
   fragile against an uninspectable SPA behind a WAF). Client-side fallback is
   clipboard copy of the code at flow start + a manual Copy button.
 - The proper fix is server-side (HF returns `verification_uri_complete` and/or
-  the page reads `?user_code=`); proposal drafted in
-  `docs/hf-device-prefill-proposal.md` for the HF team. The extension will
-  honor `verification_uri_complete` automatically once it exists.
+  the page reads `?user_code=`); a reference proposal is kept in
+  `docs/hf-device-prefill-proposal.md` — **for reference only**.
+- Per maintainer: do NOT assume HF will change anything. HF intentionally
+  omits `verification_uri_complete` today and might change their mind later;
+  until then the client uses only current, verified behavior (plain
+  `verification_uri` + clipboard copy). A short-lived commit that pre-read the
+  optional field was reverted (f41c850 reverts 836394c).
