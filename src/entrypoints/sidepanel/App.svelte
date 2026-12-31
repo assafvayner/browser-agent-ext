@@ -58,6 +58,36 @@ async function boot() {
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg?.type === 'overlay:stopRequested' && running) stop();
   });
+
+  // Pick up settings changes made elsewhere (e.g. signing in with Hugging
+  // Face in the options tab) without needing to close/reopen the panel.
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes['settings'] && !running) {
+      void onSettingsChanged();
+    }
+  });
+}
+
+async function onSettingsChanged() {
+  try {
+    const prev = settings;
+    settings = await loadSettings();
+    // Credentials may have appeared/disappeared (e.g. OAuth sign-in in the
+    // options tab), and the target-tab grants may have been pruned by the
+    // background (tab closed). Only refetch the model catalog when the inputs
+    // to it actually changed — our own lastUsedModel autosave must not cause
+    // a catalog refetch on every message.
+    const prevProv = prev?.providers.find((p) => p.id === prev.activeProviderId);
+    const nextProv = settings.providers.find((p) => p.id === settings.activeProviderId);
+    const credChanged = Boolean(hasCredential(prevProv)) !== Boolean(hasCredential(nextProv));
+    const providerChanged = prev?.activeProviderId !== settings.activeProviderId;
+    if (credChanged || providerChanged || models.length === 0) {
+      await refreshModels();
+    }
+    await refreshTargetTab();
+  } catch (err) {
+    console.warn('[browser-agent-ext] settings reload failed:', err);
+  }
 }
 
 function hasCredential(p: ProviderConfig): boolean {
