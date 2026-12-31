@@ -26,19 +26,22 @@ describe('renderMarkdown: formatting', () => {
 describe('renderMarkdown: security (untrusted model output)', () => {
   it('escapes raw HTML instead of rendering it', () => {
     const html = renderMarkdown('<script>alert(1)</script><img src=x onerror=alert(1)>');
-    expect(html).not.toContain('<script>');
-    expect(html).not.toContain('onerror');
+    // No live markup elements; the source appears only as escaped text.
+    expect(html).not.toContain('<script');
+    expect(html).not.toContain('<img');
     expect(html).toContain('&lt;script&gt;');
   });
 
-  it('neutralizes javascript: links', () => {
+  it('neutralizes javascript: links (renders as plain text, no href)', () => {
     const html = renderMarkdown('[click](javascript:alert(1))');
-    expect(html).not.toContain('javascript:');
+    expect(html).not.toContain('javascript');
+    expect(html).not.toContain('href=');
   });
 
   it('does not allow inline event handler attributes through', () => {
     const html = renderMarkdown('<div onclick="steal()">x</div>');
-    expect(html).not.toContain('onclick=');
+    expect(html).not.toContain('<div');
+    expect(html).toContain('&lt;div');
   });
 
   it('handles empty / undefined input', () => {
