@@ -52,6 +52,12 @@ export default defineBackground(() => {
     })();
   });
 
+  // Keyboard shortcut (manifest command 'toggle-sidepanel', suggested
+  // Alt+Shift+A; user-configurable at chrome://extensions/shortcuts).
+  chrome.commands.onCommand.addListener((command) => {
+    if (command === 'toggle-sidepanel') void toggleSidePanel();
+  });
+
   chrome.runtime.onMessage.addListener((msg: PanelToBg, _sender, sendResponse) => {
     handleMessage(msg)
       .then((r) => sendResponse(r))
@@ -95,6 +101,42 @@ async function handleMessage(msg: PanelToBg): Promise<BgToPanel> {
     }
     case 'tool:execute':
       return executeTool(msg.call, msg.targetTabId, msg.approved ?? false);
+  }
+}
+
+/**
+ * Toggle the side panel for the active window.
+ *
+ * State source: runtime.getContexts filtered to SIDE_PANEL contexts in the
+ * active window (Chrome 116+). Closing uses sidePanel.close (Chrome 141+);
+ * opening uses sidePanel.open, which Chrome gates behind a user gesture —
+ * an extension command provides one, but if an await ever invalidates it on
+ * some Chrome version the catch below surfaces exactly that, so we can adapt.
+ */
+async function toggleSidePanel(): Promise<void> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || tab.windowId === undefined) return;
+
+  let open = false;
+  try {
+    const ctxs = await chrome.runtime.getContexts({
+      contextTypes: ['SIDE_PANEL'],
+      windowIds: [tab.windowId],
+    });
+    open = ctxs.length > 0;
+  } catch {
+    // Older Chrome without getContexts/SIDE_PANEL support: assume closed.
+    open = false;
+  }
+
+  try {
+    if (open) {
+      await chrome.sidePanel.close({ tabId: tab.id, windowId: tab.windowId });
+    } else if (tab.id !== undefined) {
+      await chrome.sidePanel.open({ tabId: tab.id });
+    }
+  } catch (err) {
+    console.warn('[browser-agent-ext] side panel toggle failed:', err);
   }
 }
 

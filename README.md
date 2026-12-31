@@ -33,6 +33,10 @@ agent overlay (cursor ghost, click ripples, element highlight, active badge).
    - **Custom**: add any OpenAI-compatible endpoint (e.g. Ollama at
      `http://localhost:11434/v1`). Type the URL explicitly.
 4. Pin the extension and click its toolbar icon to open the **side panel**.
+   Keyboard: **Alt+Shift+A** toggles the side panel (suggested default; set or
+   change it at `chrome://extensions/shortcuts`). Closing via the shortcut
+   needs Chrome 141+ (`sidePanel.close`); on older Chrome the shortcut
+   opens/focuses the panel.
 
 ## Demo walkthrough
 

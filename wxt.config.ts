@@ -11,6 +11,15 @@ export default defineConfig({
     // unlimitedStorage: the webfetch doc store can exceed the default 10MB
     // quota (eviction bounds it, but large docs are legitimate).
     permissions: ['sidePanel', 'storage', 'unlimitedStorage', 'tabs'],
+    // DESIGN §7: keyboard shortcut to toggle the panel. suggested_key is just
+    // a suggestion — the effective key is whatever the user sets at
+    // chrome://extensions/shortcuts.
+    commands: {
+      'toggle-sidepanel': {
+        suggested_key: { default: 'Alt+Shift+A', mac: 'Alt+Shift+A' },
+        description: 'Toggle the Browser Agent Ext side panel',
+      },
+    },
     icons: {
       '16': 'icon/16.png',
       '32': 'icon/32.png',
