@@ -5,6 +5,7 @@ import { loadSettings, saveSettings } from '@/lib/settings';
 import { HF_OAUTH_CLIENT_ID, runDeviceFlow } from '@/lib/auth/hf-oauth';
 
 let settings = $state<AppSettings | null>(null);
+let loadError = $state('');
 let saved = $state(false);
 let signInState = $state<'idle' | 'waiting' | 'done' | 'error'>('idle');
 let signInInfo = $state<{ userCode: string; verificationUri: string } | null>(null);
@@ -12,8 +13,20 @@ let signInError = $state('');
 let abortSignIn: AbortController | null = null;
 
 onMount(async () => {
-  settings = await loadSettings();
+  try {
+    settings = await loadSettings();
+  } catch (err) {
+    console.error('[browser-agent-ext] settings load failed:', err);
+    loadError = String((err as Error)?.message ?? err);
+  }
 });
+
+async function useDefaults() {
+  const { DEFAULT_SETTINGS } = await import('@/shared/types');
+  settings = structuredClone(DEFAULT_SETTINGS);
+  loadError = '';
+  await persist();
+}
 
 async function persist() {
   if (!settings) return;
@@ -82,6 +95,22 @@ function cancelSignIn() {
 
 <main>
   <h1>Browser Agent Ext — Settings</h1>
+
+  {#if loadError}
+    <section class="card">
+      <p class="error">Failed to load settings: {loadError}</p>
+      <p class="muted small">
+        Environment: chrome={typeof chrome}, storage={typeof chrome !== 'undefined' ? typeof chrome.storage : 'n/a'},
+        url={typeof location !== 'undefined' ? location.href : 'n/a'}<br />
+        This usually means the page is not running as part of the extension
+        (e.g. opened from the filesystem), or extension storage is unavailable.
+        Try reloading the extension at chrome://extensions and reopening settings.
+      </p>
+      <button onclick={useDefaults}>Continue with defaults</button>
+    </section>
+  {:else if !settings}
+    <p>Loading…</p>
+  {/if}
 
   {#if settings}
     {#each settings.providers as p (p.id)}
@@ -213,8 +242,6 @@ function cancelSignIn() {
     {#if saved}
       <p class="saved">Saved ✓</p>
     {/if}
-  {:else}
-    <p>Loading…</p>
   {/if}
 </main>
 

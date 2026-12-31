@@ -32,8 +32,18 @@ let abort: AbortController | null = null;
 let history = $state<ChatMessage[]>([]);
 let targetTab = $state<TabInfo | null>(null);
 let confirmResolver: ((ok: boolean) => void) | null = null;
+let bootError = $state('');
 
 onMount(async () => {
+  try {
+    await boot();
+  } catch (err) {
+    console.error('[browser-agent-ext] sidepanel boot failed:', err);
+    bootError = String((err as Error)?.message ?? err);
+  }
+});
+
+async function boot() {
   settings = await loadSettings();
   if (!settings.activeProviderId) {
     const first = settings.providers.find((p) => p.enabled && hasCredential(p));
@@ -47,7 +57,7 @@ onMount(async () => {
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg?.type === 'overlay:stopRequested' && running) stop();
   });
-});
+}
 
 function hasCredential(p: ProviderConfig): boolean {
   return Boolean(p.apiKey || p.oauth?.accessToken);
@@ -284,6 +294,12 @@ function argsPreview(argsText: string): string {
     {/if}
     <button onclick={designateCurrentTab}>Let agent use this tab</button>
   </div>
+
+  {#if bootError}
+    <div class="setupbar">
+      <p class="error small">Startup failed: {bootError}</p>
+    </div>
+  {/if}
 
   {#if modelError}
     <div class="setupbar">
