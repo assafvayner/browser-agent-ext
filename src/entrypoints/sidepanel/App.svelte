@@ -206,6 +206,12 @@ async function send() {
   items = [...items, { kind: 'assistant', text: '', streaming: true }];
   running = true;
   abort = new AbortController();
+  // Badge truthfulness: enable Stop + say "working" while the run lives.
+  if (targetTab) {
+    void chrome.runtime
+      .sendMessage({ type: 'overlay:status', tabId: targetTab.id, text: 'Agent is working…', active: true })
+      .catch(() => {});
+  }
 
   // Inject pending context notes (e.g. "tab X is now available") as a system
   // message on this run, then clear them (feedback #6).
@@ -263,6 +269,11 @@ async function send() {
     running = false;
     abort = null;
     confirmResolver = null;
+    if (targetTab) {
+      void chrome.runtime
+        .sendMessage({ type: 'overlay:status', tabId: targetTab.id, text: 'Agent idle', active: false })
+        .catch(() => {});
+    }
     settings.lastUsedModel[provider.id] = selectedModel;
     saveQuietly();
   }

@@ -387,6 +387,7 @@ class Overlay {
   private badge: HTMLDivElement;
   private engaged = false;
   private reattachObserver: MutationObserver | null = null;
+  private badgeButton: HTMLButtonElement;
 
   constructor() {
     this.host = document.createElement('div');
@@ -418,6 +419,7 @@ class Overlay {
         .badge .txt { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .badge .dot { width:8px; height:8px; border-radius:50%; background:#22c55e; }
         .badge button { all:initial; cursor:pointer; color:#fca5a5; font-weight:600; }
+        .badge button:disabled { color:#6b7280; cursor:default; }
       </style>
       <svg class="ghost" viewBox="0 0 24 24"><path d="M4 2l16 8.5-7 1.8-3.8 6.7z" fill="#111827" stroke="#fff" stroke-width="1.4"/></svg>
       <div class="hl"></div>
@@ -426,8 +428,16 @@ class Overlay {
     this.ghost = this.shadow.querySelector('.ghost')!;
     this.highlight = this.shadow.querySelector('.hl')!;
     this.badge = this.shadow.querySelector('.badge')!;
-    this.badge.querySelector('button')!.addEventListener('click', () => {
-      chrome.runtime.sendMessage({ type: 'overlay:stopRequested' });
+    this.badgeButton = this.badge.querySelector('button')!;
+    this.badgeButton.addEventListener('click', () => {
+      try {
+        chrome.runtime.sendMessage({ type: 'overlay:stopRequested' });
+      } catch {
+        // Extension context invalidated (extension reloaded after this tab
+        // loaded): the badge is stale DOM. Degrade honestly instead of
+        // silently doing nothing.
+        this.markStale();
+      }
     });
     document.documentElement.appendChild(this.host);
 
@@ -457,6 +467,9 @@ class Overlay {
       case 'engage':
         this.engaged = true;
         this.badge.hidden = false;
+        if (this.badgeButton) this.badgeButton.disabled = true; // idle until a run starts
+        const txt = this.badge.querySelector('.txt');
+        if (txt) txt.textContent = 'Agent available';
         this.ghost.classList.add('on');
         this.ghost.style.left = `${window.innerWidth - 60}px`;
         this.ghost.style.top = `${window.innerHeight - 60}px`;
@@ -484,10 +497,20 @@ class Overlay {
       case 'status': {
         const txt = this.badge.querySelector('.txt');
         if (txt) txt.textContent = cue.text;
+        // Stop only makes sense while a run is active; disable it otherwise so
+        // a dead-looking button can't be mistaken for a broken one.
+        if (this.badgeButton) this.badgeButton.disabled = cue.active !== true;
         break;
       }
       case 'highlight':
         break; // handled via rect above
     }
+  }
+
+  /** Badge DOM survived an extension reload; stop pretending we can act. */
+  private markStale() {
+    const txt = this.badge.querySelector('.txt');
+    if (txt) txt.textContent = 'Reload this tab to reconnect';
+    if (this.badgeButton) this.badgeButton.disabled = true;
   }
 }

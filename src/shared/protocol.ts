@@ -13,7 +13,7 @@ export type PanelToBg =
   | { type: 'tabs:getActive' }
   | { type: 'overlay:engage'; tabId: number }
   | { type: 'overlay:disengage'; tabId: number }
-  | { type: 'overlay:status'; tabId: number; text: string };
+  | { type: 'overlay:status'; tabId: number; text: string; active?: boolean };
 
 /* ---------- background → sidepanel ---------- */
 
@@ -85,4 +85,4 @@ export type OverlayCue =
   | { kind: 'move_to'; x: number; y: number }
   | { kind: 'highlight'; ref: number }
   | { kind: 'ripple'; x: number; y: number }
-  | { kind: 'status'; text: string };
+  | { kind: 'status'; text: string; /** true while an agent run is active (enables Stop) */ active?: boolean };

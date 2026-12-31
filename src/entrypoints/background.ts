@@ -88,7 +88,7 @@ async function handleMessage(msg: PanelToBg): Promise<BgToPanel> {
     case 'overlay:status': {
       const req: ContentRequest =
         msg.type === 'overlay:status'
-          ? { type: 'overlay', cue: { kind: 'status', text: msg.text } }
+          ? { type: 'overlay', cue: { kind: 'status', text: msg.text, active: msg.active } }
           : { type: 'overlay', cue: { kind: msg.type === 'overlay:engage' ? 'engage' : 'disengage' } };
       const res = await sendToContent(msg.tabId, req);
       return { type: 'tool:result', callId: 'overlay', ok: res.ok, result: res.ok ? 'ok' : res.error };
