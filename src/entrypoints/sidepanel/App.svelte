@@ -238,7 +238,8 @@ function resolveConfirm(ok: boolean) {
 }
 
 function openSettings() {
-  chrome.runtime.openOptionsPage?.();
+  // Full tab, not the cramped open_in_tab:false dialog.
+  chrome.tabs.create({ url: chrome.runtime.getURL('options.html') });
 }
 
 function argsPreview(argsText: string): string {
@@ -285,7 +286,10 @@ function argsPreview(argsText: string): string {
   </div>
 
   {#if modelError}
-    <p class="error small pad">{modelError}</p>
+    <div class="setupbar">
+      <p class="error small">{modelError}</p>
+      <button onclick={openSettings}>Open settings</button>
+    </div>
   {/if}
 
   <section class="chat">
@@ -408,7 +412,24 @@ function argsPreview(argsText: string): string {
     white-space: nowrap;
   }
 
-  .pad { padding: 0 8px; }
+  .setupbar {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .setupbar button {
+    margin-left: auto;
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: none;
+    white-space: nowrap;
+  }
+
   .small { font-size: 12px; }
   .error { color: var(--error); }
   .muted { color: var(--muted); }
