@@ -1,0 +1,161 @@
+/**
+ * "Sign in with Hugging Face" — OAuth 2.0 device-code flow (public client, no secret).
+ *
+ * HF's authorization server supports public clients with PKCE and device code,
+ * so the extension can obtain an inference token without any backend or redirect
+ * URI registration (DESIGN §3, decision D14).
+ *
+ * NOTE: the exact device-flow endpoint names below follow HF's OAuth docs
+ * (https://huggingface.co/docs/hub/oauth) and MUST be verified against the live
+ * server in M0. If HF does not expose a device endpoint for our client type,
+ * fall back to auth-code + PKCE (see docs/hf-oauth-setup.md).
+ */
+
+const HF_OAUTH_BASE = 'https://huggingface.co/oauth';
+
+/** Default scopes: identity + inference-provider access. Verify names in M0. */
+export const HF_OAUTH_SCOPE = 'openid profile inference-api';
+
+/**
+ * Client id of the public OAuth app shipped with the build.
+ * Register the app per docs/hf-oauth-setup.md and paste the id here (or set
+ * it via WXT env: WXT_PUBLIC_HF_OAUTH_CLIENT_ID).
+ */
+export const HF_OAUTH_CLIENT_ID: string =
+  (typeof import.meta !== 'undefined' &&
+    (import.meta as Record<string, any>).env?.WXT_PUBLIC_HF_OAUTH_CLIENT_ID) ||
+  '';
+
+export interface DeviceCodeResponse {
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  /** seconds */
+  interval?: number;
+  expires_in?: number;
+}
+
+export interface HfTokenResult {
+  accessToken: string;
+  /** epoch ms */
+  expiresAt?: number;
+  scope?: string;
+}
+
+async function formPost(url: string, params: Record<string, string>): Promise<Response> {
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(params),
+  });
+}
+
+export async function startDeviceFlow(
+  clientId: string = HF_OAUTH_CLIENT_ID,
+  scope: string = HF_OAUTH_SCOPE,
+): Promise<DeviceCodeResponse> {
+  if (!clientId) {
+    throw new Error(
+      'No HF OAuth client id configured. See docs/hf-oauth-setup.md to register a public OAuth app, or paste an HF token in settings instead.',
+    );
+  }
+  const res = await formPost(`${HF_OAUTH_BASE}/device/code`, {
+    client_id: clientId,
+    scope,
+  });
+  if (!res.ok) {
+    throw new Error(`Device code request failed: ${res.status} ${await res.text()}`);
+  }
+  return (await res.json()) as DeviceCodeResponse;
+}
+
+export type PollResult =
+  | { status: 'pending' }
+  | { status: 'slow_down' }
+  | { status: 'expired' }
+  | { status: 'error'; message: string }
+  | ({ status: 'ok' } & HfTokenResult);
+
+/** One poll of the token endpoint. Caller drives the interval/backoff. */
+export async function pollDeviceToken(
+  deviceCode: string,
+  clientId: string = HF_OAUTH_CLIENT_ID,
+): Promise<PollResult> {
+  const res = await formPost(`${HF_OAUTH_BASE}/token`, {
+    grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+    device_code: deviceCode,
+    client_id: clientId,
+  });
+  const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (res.ok && body.access_token) {
+    return {
+      status: 'ok',
+      accessToken: body.access_token,
+      expiresAt:
+        typeof body.expires_in === 'number' ? Date.now() + body.expires_in * 1000 : undefined,
+      scope: body.scope,
+    };
+  }
+  switch (body.error) {
+    case 'authorization_pending':
+      return { status: 'pending' };
+    case 'slow_down':
+      return { status: 'slow_down' };
+    case 'expired_token':
+    case 'expired_login':
+      return { status: 'expired' };
+    default:
+      return { status: 'error', message: body.error_description ?? body.error ?? `HTTP ${res.status}` };
+  }
+}
+
+/**
+ * Full device flow: show the user the code + URL, poll until done.
+ * Calls onPrompt with the human-facing instructions.
+ */
+export async function runDeviceFlow(
+  onPrompt: (info: { userCode: string; verificationUri: string }) => void,
+  clientId?: string,
+  scope?: string,
+  signal?: AbortSignal,
+): Promise<HfTokenResult> {
+  const start = await startDeviceFlow(clientId, scope);
+  onPrompt({ userCode: start.user_code, verificationUri: start.verification_uri });
+
+  let intervalMs = (start.interval ?? 5) * 1000;
+  const deadline = Date.now() + (start.expires_in ?? 300) * 1000;
+
+  while (Date.now() < deadline) {
+    if (signal?.aborted) throw new Error('Sign-in cancelled');
+    await sleep(intervalMs, signal);
+    const result = await pollDeviceToken(start.device_code, clientId);
+    switch (result.status) {
+      case 'ok':
+        return { accessToken: result.accessToken, expiresAt: result.expiresAt, scope: result.scope };
+      case 'pending':
+        continue;
+      case 'slow_down':
+        intervalMs += 5000;
+        continue;
+      case 'expired':
+        throw new Error('Sign-in expired — please try again.');
+      case 'error':
+        throw new Error(`Sign-in failed: ${result.message}`);
+    }
+  }
+  throw new Error('Sign-in timed out.');
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(t);
+      reject(new Error('Sign-in cancelled'));
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}

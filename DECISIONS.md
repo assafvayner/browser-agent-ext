@@ -1,0 +1,40 @@
+# Decisions Log
+
+## Round 1 (initial grilling)
+
+| # | Topic | Decision |
+|---|-------|----------|
+| D1 | Name | Keep `browser-agent-ext` for now. |
+| D2 | Browsers | **Chrome first and only** for v1. Firefox deferred (WXT keeps it a build flag away). |
+| D3 | Distribution | Sideload-first (`wxt` dev builds); keep layout Chrome-Web-Store-compatible. |
+| D4 | Models | User-switchable model picker. Bundled presets in priority order: **Amazon Ergo, Meta Muse, Qwen4, GLM-5.x flash, Kimi K3** — used if available on the provider. (Verified Dec 2026: all five families live on the HF router and tool-capable.) |
+| D5 | Autonomy scope | Agent reads/acts only on **user-designated target tabs**; may open/close tabs it creates; cannot touch other pre-existing tabs. Plus: **in-page UI over the active tab** (like the Claude extension) — realized as the agent overlay (§7 of DESIGN). |
+| D6 | Destructive actions | Default confirm list stands (execute_script, closing non-agent tabs, denylist). **Plus a "dangerously skip permissions" mode**: off by default, type-to-confirm to enable, persistent visible banner, everything still logged. |
+| D7 | Local models | **No localhost auto-detection.** User explicitly types an API URL (Ollama/vLLM/llama.cpp/etc.) via the custom OpenAI-compatible provider. Punted to later milestone (M6). |
+| D8 | UI surface | Side panel **and** a **floating in-page overlay** showing agent mouse movement and especially clicks (cursor ghost, ripples, element highlight, active badge). |
+| D9 | Memory | Conversation history only in v1; cross-session memory deferred. |
+| D10 | Testing | vitest unit tests for providers/agent-loop/tool-schemas from day one; Playwright E2E (real Chrome + extension + fake LLM) from M2. |
+| D11 | Stack | **Svelte** (not Preact) for panel/options UI. WXT + TypeScript + Zod accepted. |
+| D12 | Additions | (a) **MCP support**; (b) basic tools — **`webfetch`** now, `websearch` later; (c) **"Sign in with Hugging Face"** OAuth to obtain inference tokens instead of pasting them. |
+
+## Research notes (for D4, D12c)
+
+- HF router is OpenAI-compatible at `https://router.huggingface.co/v1`; catalog at
+  `/v1/models` with capability flags; tool calling documented for supported models.
+- Confirmed on router (Dec 2026): `amazon/ergo-1.0` (tools, reasoning),
+  `meta/muse-spark-open` (tools, reasoning), `Qwen/Qwen4-35B-A3B` (tools, multimodal),
+  GLM-5.x family incl. tool-capable GLM-5.4, `moonshotai/Kimi-K3` (tools, multimodal).
+- HF OAuth supports **public clients (no secret)** with PKCE (S256) and device-code
+  flows → extension can do "Sign in with HF" without a backend. Device code preferred:
+  no redirect URI registration needed. Scopes to verify in M0.
+
+## Round 2 (answered — design frozen)
+
+| # | Topic | Decision |
+|---|-------|----------|
+| D13 | MCP scope | **Remote-only in v1** (streamable HTTP/SSE). stdio deferred (future native-messaging helper). **HF's hosted MCP servers (`mcp.huggingface.co`) are the primary target.** |
+| D14 | HF OAuth app | We register one public OAuth app and **ship its client id** in the build (settings-overridable); registration steps documented. Device-code flow. |
+| D15 | `webfetch` | Limits OK (~2 MB, text/markdown, no binaries) **plus**: long content must NOT be dumped into the agent context. Returned as metadata + capped head excerpt + `fetchId`; agent pages/searches via new `webfetch_read` tool (offset/limit or keyword query). |
+| D16 | `websearch` | **Punted** until needed; provider TBD. |
+| D17 | Overlay idle state | Cursor ghost **visible while idle** whenever the agent has the tab designated (resting presence), gliding to targets during actions. |
+| D18 | Model defaults | **No hardcoded model names at all.** Picker = live provider catalog; default = **last-used model if still available, else most popular**. (Supersedes D4's bundled preset list.) For current testing, default naturally lands on **Ergo** (`amazon/ergo-1.0`). |
