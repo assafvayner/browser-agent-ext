@@ -15,7 +15,8 @@ const dom = new JSDOM(html, { url: 'chrome-extension://abcdef/options.html' });
 const { window } = dom;
 
 // Minimal chrome API stub with instrumentation.
-const storageData = {};
+// SEED='{"json"}' pre-populates storage to test corrupted-settings recovery.
+const storageData = process.env.SEED ? JSON.parse(process.env.SEED) : {};
 const chromeStub = {
   storage: {
     local: {

@@ -2,21 +2,82 @@ import { DEFAULT_SETTINGS, type AppSettings, type ProviderConfig } from '@/share
 
 const SETTINGS_KEY = 'settings';
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Load settings, defensively. Storage may contain values written by older
+ * (buggier) versions or corrupted shapes; we validate field-by-field and
+ * fall back to defaults for anything invalid instead of throwing — a hung
+ * "Loading…" page is worse than resetting one field. Invalid shapes are
+ * console.warned with a raw snippet for diagnosis.
+ */
 export async function loadSettings(): Promise<AppSettings> {
   const stored = await chrome.storage.local.get(SETTINGS_KEY);
-  const raw = stored[SETTINGS_KEY] as AppSettings | undefined;
-  if (!raw) return structuredClone(DEFAULT_SETTINGS);
-  // Merge over defaults so new fields get sane values on upgrade.
+  const raw: unknown = stored[SETTINGS_KEY];
+
+  if (raw === undefined || raw === null) {
+    return structuredClone(DEFAULT_SETTINGS);
+  }
+  if (!isPlainObject(raw)) {
+    console.warn(
+      '[browser-agent-ext] stored settings is not an object; using defaults. Raw:',
+      snippet(raw),
+    );
+    return structuredClone(DEFAULT_SETTINGS);
+  }
+
+  const providers = sanitizeProviders(raw.providers);
+  const lastUsedModel = isPlainObject(raw.lastUsedModel)
+    ? (raw.lastUsedModel as Record<string, string>)
+    : {};
+  const targetTabIds = Array.isArray(raw.targetTabIds)
+    ? (raw.targetTabIds as unknown[]).filter((t): t is number => typeof t === 'number')
+    : [];
+
   return {
-    ...structuredClone(DEFAULT_SETTINGS),
-    ...raw,
-    providers: (raw.providers ?? []).map((p) => ({ ...p })),
-    lastUsedModel: raw.lastUsedModel ?? {},
+    providers,
+    activeProviderId:
+      typeof raw.activeProviderId === 'string' ? raw.activeProviderId : undefined,
+    lastUsedModel,
+    targetTabIds,
+    dangerMode: Boolean(raw.dangerMode),
+    maxSteps: typeof raw.maxSteps === 'number' && raw.maxSteps > 0 ? raw.maxSteps : 50,
   };
 }
 
+function sanitizeProviders(value: unknown): ProviderConfig[] {
+  if (!Array.isArray(value)) {
+    if (value !== undefined) {
+      console.warn(
+        '[browser-agent-ext] stored settings.providers is not an array; using default providers. Raw:',
+        snippet(value),
+      );
+    }
+    return structuredClone(DEFAULT_SETTINGS.providers);
+  }
+  const valid = value.filter(
+    (p) => isPlainObject(p) && typeof (p as Record<string, unknown>).id === 'string',
+  ) as ProviderConfig[];
+  // Never return an empty provider list if we had defaults to fall back on.
+  if (valid.length === 0) return structuredClone(DEFAULT_SETTINGS.providers);
+  return valid.map((p) => ({ ...p }));
+}
+
+function snippet(v: unknown): string {
+  try {
+    const s = JSON.stringify(v) ?? String(v);
+    return s.length > 300 ? s.slice(0, 300) + '…' : s;
+  } catch {
+    return String(v);
+  }
+}
+
 export async function saveSettings(settings: AppSettings): Promise<void> {
-  await chrome.storage.local.set({ [SETTINGS_KEY]: settings });
+  // Clone before storing: the caller's object may be a Svelte $state proxy;
+  // structuredClone yields a clean, dependency-free snapshot.
+  await chrome.storage.local.set({ [SETTINGS_KEY]: structuredClone(settings) });
 }
 
 export function getProvider(settings: AppSettings, id: string): ProviderConfig | undefined {
