@@ -4,6 +4,7 @@ import type { AppSettings, ChatMessage, ModelInfo, ProviderConfig } from '@/shar
 import type { BgToPanel, TabInfo } from '@/shared/protocol';
 import { loadSettings, saveSettings } from '@/lib/settings';
 import { listModels, pickDefaultModel } from '@/lib/providers';
+import { renderMarkdown } from '@/lib/markdown';
 import { runAgent, type RunEvent } from '@/lib/agent/loop';
 
 type UiItem =
@@ -385,7 +386,17 @@ function argsPreview(argsText: string): string {
       {#if it.kind === 'user'}
         <div class="msg user"><div class="bubble">{it.text}</div></div>
       {:else if it.kind === 'assistant'}
-        <div class="msg"><div class="bubble">{it.text}{#if it.streaming && !it.text}…{/if}</div></div>
+        <div class="msg">
+          <div class="bubble md">
+            {#if it.streaming && !it.text}
+              …
+            {:else}
+              <!-- markdown-it with html:false escapes any HTML in model
+                   output; see src/lib/markdown.ts for the security model. -->
+              {@html renderMarkdown(it.text)}
+            {/if}
+          </div>
+        </div>
       {:else if it.kind === 'error'}
         <div class="errorline">⚠ {it.message}</div>
       {:else if it.kind === 'tool'}
@@ -561,6 +572,86 @@ function argsPreview(argsText: string): string {
     border: 1px solid var(--border);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+
+  /* Markdown rendering for assistant output (src/lib/markdown.ts). */
+  .bubble.md {
+    white-space: normal;
+  }
+
+  .bubble.md :global(p) {
+    margin: 0 0 8px;
+  }
+
+  .bubble.md :global(p:last-child) {
+    margin-bottom: 0;
+  }
+
+  .bubble.md :global(h1),
+  .bubble.md :global(h2),
+  .bubble.md :global(h3),
+  .bubble.md :global(h4) {
+    margin: 10px 0 6px;
+    font-size: 14px;
+    line-height: 1.3;
+  }
+
+  .bubble.md :global(h1) { font-size: 16px; }
+  .bubble.md :global(ul),
+  .bubble.md :global(ol) {
+    margin: 4px 0 8px;
+    padding-left: 20px;
+  }
+
+  .bubble.md :global(li) {
+    margin: 2px 0;
+  }
+
+  .bubble.md :global(code) {
+    font-family: ui-monospace, monospace;
+    font-size: 12px;
+    background: color-mix(in srgb, var(--fg) 8%, transparent);
+    padding: 1px 4px;
+    border-radius: 4px;
+    overflow-wrap: anywhere;
+  }
+
+  .bubble.md :global(pre) {
+    margin: 6px 0;
+    padding: 8px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--fg) 5%, transparent);
+    overflow-x: auto;
+  }
+
+  .bubble.md :global(pre code) {
+    background: none;
+    padding: 0;
+  }
+
+  .bubble.md :global(a) {
+    color: var(--accent);
+  }
+
+  .bubble.md :global(blockquote) {
+    margin: 6px 0;
+    padding: 2px 10px;
+    border-left: 3px solid var(--border);
+    color: var(--muted);
+  }
+
+  .bubble.md :global(table) {
+    border-collapse: collapse;
+    margin: 6px 0;
+    font-size: 12.5px;
+  }
+
+  .bubble.md :global(th),
+  .bubble.md :global(td) {
+    border: 1px solid var(--border);
+    padding: 3px 8px;
+    text-align: left;
   }
 
   .msg.user .bubble { background: var(--user-bubble); }

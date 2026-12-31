@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest';
+import { renderMarkdown } from '@/lib/markdown';
+
+describe('renderMarkdown: formatting', () => {
+  it('renders basic markdown', () => {
+    const html = renderMarkdown('**bold** and `code` and a [link](https://example.com)');
+    expect(html).toContain('<strong>bold</strong>');
+    expect(html).toContain('<code>code</code>');
+    expect(html).toContain('href="https://example.com"');
+  });
+
+  it('renders lists and code fences', () => {
+    const html = renderMarkdown('- one\n- two\n\n```sh\necho hi\n```');
+    expect(html).toContain('<ul>');
+    expect(html).toContain('<li>one</li>');
+    expect(html).toContain('<pre>');
+  });
+
+  it('forces safe link attributes', () => {
+    const html = renderMarkdown('[x](https://example.com)');
+    expect(html).toContain('target="_blank"');
+    expect(html).toContain('rel="noopener noreferrer"');
+  });
+});
+
+describe('renderMarkdown: security (untrusted model output)', () => {
+  it('escapes raw HTML instead of rendering it', () => {
+    const html = renderMarkdown('<script>alert(1)</script><img src=x onerror=alert(1)>');
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('onerror');
+    expect(html).toContain('&lt;script&gt;');
+  });
+
+  it('neutralizes javascript: links', () => {
+    const html = renderMarkdown('[click](javascript:alert(1))');
+    expect(html).not.toContain('javascript:');
+  });
+
+  it('does not allow inline event handler attributes through', () => {
+    const html = renderMarkdown('<div onclick="steal()">x</div>');
+    expect(html).not.toContain('onclick=');
+  });
+
+  it('handles empty / undefined input', () => {
+    expect(renderMarkdown('')).toBe('');
+    expect(renderMarkdown(undefined as unknown as string)).toBe('');
+  });
+});

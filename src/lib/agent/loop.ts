@@ -14,7 +14,16 @@ Rules:
 - Prefer webfetch + webfetch_read for reading articles/docs (keeps your context small); use the browser for interaction and anything requiring login/state.
 - After actions that change the page, wait_for or re-snapshot before concluding.
 - Be concise in your final answers. Never fabricate page content — verify with snapshots.
-- If a site asks for credentials or payment, stop and ask the user.`;
+- If a site asks for credentials or payment, stop and ask the user.
+
+Output formatting:
+- Your final answers are rendered as Markdown in a chat panel. Format them for that:
+  short paragraphs, **bold** for key terms, - bullets or 1. lists for steps,
+  \`inline code\` and fenced code blocks for commands/URLs/code, ### headings only
+  for multi-section answers, and Markdown links for URLs.
+- Do NOT emit raw HTML — it is shown as literal text, not rendered.
+- Do not wrap your whole answer in a code fence unless it is genuinely all code.
+- Keep answers compact; this is a narrow chat panel, not a document.`;
 
 export type RunEvent =
   | { type: 'assistant_delta'; text: string }
