@@ -35,13 +35,6 @@ export interface DeviceCodeResponse {
   device_code: string;
   user_code: string;
   verification_uri: string;
-  /**
-   * RFC 8628 optional field: verification URI that already includes the user
-   * code (e.g. ?user_code=…). HF does not return it today; when they do,
-   * opening it directly skips the user typing the code. See
-   * docs/hf-device-prefill-proposal.md.
-   */
-  verification_uri_complete?: string;
   /** seconds */
   interval?: number;
   expires_in?: number;
@@ -129,13 +122,7 @@ export async function pollDeviceToken(
  * timestamp so the autofill content script knows when the code is stale).
  */
 export async function runDeviceFlow(
-  onPrompt: (info: {
-    userCode: string;
-    verificationUri: string;
-    /** Present once HF returns verification_uri_complete; open this instead. */
-    verificationUriComplete?: string;
-    expiresAt: number;
-  }) => void,
+  onPrompt: (info: { userCode: string; verificationUri: string; expiresAt: number }) => void,
   clientId?: string,
   scope?: string,
   signal?: AbortSignal,
@@ -144,7 +131,6 @@ export async function runDeviceFlow(
   onPrompt({
     userCode: start.user_code,
     verificationUri: start.verification_uri,
-    verificationUriComplete: start.verification_uri_complete || undefined,
     expiresAt: Date.now() + (start.expires_in ?? 300) * 1000,
   });
 
