@@ -1,5 +1,7 @@
 # Browser Agent Ext
 
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
 An open browser agent for Chrome: a Gemini/Claude-style assistant with real browser
 control, powered by **open models** — Hugging Face Inference Providers, OpenRouter, or
 any OpenAI-compatible API (Ollama, vLLM, llama.cpp, …). No closed-source model APIs
@@ -8,6 +10,7 @@ required. All state stays local; no server, no telemetry.
 **Status: M0 (skeleton).** Streaming chat works; browser-control tools, the in-page
 agent overlay, and MCP support land in M1+.
 
+- Repository: https://github.com/assafvayner/browser-agent-ext
 - Design: [`DESIGN.md`](DESIGN.md)
 - Decision log: [`DECISIONS.md`](DECISIONS.md)
 - HF OAuth setup: [`docs/hf-oauth-setup.md`](docs/hf-oauth-setup.md)
@@ -43,3 +46,7 @@ pnpm build        # production build → .output/chrome-mv3
 M0 chat skeleton → M1 page eyes (snapshots, webfetch) → M2 hands (click/type tools,
 target tabs, in-page overlay, E2E) → M3 vision + model UX → M4 MCP + polish →
 M5 permissions v2 → M6 local/in-browser models. See `DESIGN.md` §11.
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE).
