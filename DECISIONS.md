@@ -83,3 +83,15 @@ implementations (gate entries kept for the future tools).
 | D16 | `websearch` | **Punted** until needed; provider TBD. |
 | D17 | Overlay idle state | Cursor ghost **visible while idle** whenever the agent has the tab designated (resting presence), gliding to targets during actions. |
 | D18 | Model defaults | **No hardcoded model names at all.** Picker = live provider catalog; default = **last-used model if still available, else most popular**. (Supersedes D4's bundled preset list.) For current testing, default naturally lands on **Ergo** (`amazon/ergo-1.0`). |
+## Round 4 (device-code prefill)
+
+- `?user_code=` on HF's device page: tested — **ignored** by the page.
+- HF's `/oauth/device` returns no `verification_uri_complete` (RFC 8628's
+  optional prefill field). Verified live, twice.
+- Decision: **no content-script autofill** (removed; maintainer preference —
+  fragile against an uninspectable SPA behind a WAF). Client-side fallback is
+  clipboard copy of the code at flow start + a manual Copy button.
+- The proper fix is server-side (HF returns `verification_uri_complete` and/or
+  the page reads `?user_code=`); proposal drafted in
+  `docs/hf-device-prefill-proposal.md` for the HF team. The extension will
+  honor `verification_uri_complete` automatically once it exists.

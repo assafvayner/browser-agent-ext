@@ -2,7 +2,7 @@
 import { onMount } from 'svelte';
 import type { AppSettings, ProviderConfig } from '@/shared/types';
 import { loadSettings, saveSettings } from '@/lib/settings';
-import { HF_OAUTH_CLIENT_ID, PENDING_DEVICE_CODE_KEY, runDeviceFlow } from '@/lib/auth/hf-oauth';
+import { HF_OAUTH_CLIENT_ID, runDeviceFlow } from '@/lib/auth/hf-oauth';
 
 let settings = $state<AppSettings | null>(null);
 let loadError = $state('');
@@ -13,6 +13,7 @@ let signInError = $state('');
 let abortSignIn: AbortController | null = null;
 let dangerArmed = $state(false);
 let dangerInput = $state('');
+let copied = $state(false);
 
 onMount(async () => {
   try {
@@ -61,16 +62,21 @@ async function signInWithHf() {
   abortSignIn = new AbortController();
   try {
     const token = await runDeviceFlow(
-      async (info) => {
+      (info) => {
         signInInfo = info;
-        // Store the pending code so the HF device-page content script can
-        // auto-fill it, and append ?user_code= as a bonus (ignored by HF if
-        // unsupported, used if it is).
-        await chrome.storage.local.set({
-          [PENDING_DEVICE_CODE_KEY]: { userCode: info.userCode, expiresAt: info.expiresAt },
-        });
-        const url = `${info.verificationUri}${info.verificationUri.includes('?') ? '&' : '?'}user_code=${encodeURIComponent(info.userCode)}`;
-        chrome.tabs.create({ url, active: true });
+        // RFC 8628: HF returns no verification_uri_complete, so there is no
+        // standard way to prefill the code on their page. Best client-side
+        // courtesy: copy it to the clipboard so the user pastes instead of
+        // types. (If clipboard write fails — e.g. transient activation lost —
+        // the manual Copy button remains.)
+        void navigator.clipboard
+          ?.writeText(info.userCode)
+          .then(() => {
+            copied = true;
+            setTimeout(() => (copied = false), 3000);
+          })
+          .catch(() => {});
+        chrome.tabs.create({ url: info.verificationUri, active: true });
       },
       HF_OAUTH_CLIENT_ID || undefined,
       undefined,
@@ -93,8 +99,6 @@ async function signInWithHf() {
     signInState = 'error';
   } finally {
     abortSignIn = null;
-    // Clear the pending code regardless of outcome (done/cancel/error/expired).
-    void chrome.storage.local.remove(PENDING_DEVICE_CODE_KEY);
   }
 }
 
@@ -102,6 +106,13 @@ function cancelSignIn() {
   abortSignIn?.abort();
   signInState = 'idle';
   signInInfo = null;
+}
+
+function copyCode(code: string) {
+  void navigator.clipboard?.writeText(code).then(() => {
+    copied = true;
+    setTimeout(() => (copied = false), 3000);
+  });
 }
 
 function onDangerToggle(e: Event) {
@@ -187,8 +198,17 @@ async function clearAllData() {
                 <p class="flow-step"><strong>1.</strong> The verification page opened in a new tab
                   {#if signInInfo}(<a href={signInInfo.verificationUri} target="_blank" rel="noreferrer">open again</a>){/if}.
                 </p>
-                <p class="flow-step"><strong>2.</strong> Enter this code: <strong class="code">{signInInfo?.userCode ?? '…'}</strong></p>
-                <p class="muted small">3. Waiting for you to approve…</p>
+                <p class="flow-step">
+                  <strong>2.</strong> Enter this code: <strong class="code">{signInInfo?.userCode ?? '…'}</strong>
+                  {#if signInInfo}
+                    <button class="copy-btn" onclick={() => copyCode(signInInfo.userCode)}>
+                      {copied ? 'Copied ✓' : 'Copy'}
+                    </button>
+                  {/if}
+                </p>
+                <p class="muted small">
+                  {copied ? 'Code copied to clipboard — paste it on the HF page.' : 'Waiting for you to approve…'}
+                </p>
                 <button class="ghost" onclick={cancelSignIn}>Cancel</button>
               </div>
             {:else}
@@ -447,6 +467,16 @@ async function clearAllData() {
     font-family: ui-monospace, monospace;
     font-size: 18px;
     letter-spacing: 2px;
+  }
+
+  .copy-btn {
+    margin-left: 10px;
+    padding: 3px 10px;
+    font-size: 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    vertical-align: middle;
   }
 
   .danger-zone {

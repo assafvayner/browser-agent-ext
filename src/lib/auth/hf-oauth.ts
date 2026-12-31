@@ -22,13 +22,6 @@ const HF_OAUTH_BASE = 'https://huggingface.co/oauth';
 export const HF_OAUTH_SCOPE = 'openid profile inference-api';
 
 /**
- * chrome.storage key holding the pending device code while the user
- * authorizes in the browser. The HF device-page content script
- * (hf-device.content.ts) reads it to auto-fill the code.
- */
-export const PENDING_DEVICE_CODE_KEY = 'pendingDeviceCode';
-
-/**
  * Client id of the public OAuth app shipped with the build.
  * Register the app per docs/hf-oauth-setup.md and paste the id here (or set
  * it via WXT env: WXT_PUBLIC_HF_OAUTH_CLIENT_ID).
