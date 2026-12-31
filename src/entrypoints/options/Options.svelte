@@ -2,13 +2,13 @@
 import { onMount } from 'svelte';
 import type { AppSettings, ProviderConfig } from '@/shared/types';
 import { loadSettings, saveSettings } from '@/lib/settings';
-import { HF_OAUTH_CLIENT_ID, runDeviceFlow } from '@/lib/auth/hf-oauth';
+import { HF_OAUTH_CLIENT_ID, PENDING_DEVICE_CODE_KEY, runDeviceFlow } from '@/lib/auth/hf-oauth';
 
 let settings = $state<AppSettings | null>(null);
 let loadError = $state('');
 let saved = $state(false);
 let signInState = $state<'idle' | 'waiting' | 'done' | 'error'>('idle');
-let signInInfo = $state<{ userCode: string; verificationUri: string } | null>(null);
+let signInInfo = $state<{ userCode: string; verificationUri: string; expiresAt: number } | null>(null);
 let signInError = $state('');
 let abortSignIn: AbortController | null = null;
 let dangerArmed = $state(false);
@@ -61,10 +61,16 @@ async function signInWithHf() {
   abortSignIn = new AbortController();
   try {
     const token = await runDeviceFlow(
-      (info) => {
+      async (info) => {
         signInInfo = info;
-        // Open the verification page directly in a new tab.
-        chrome.tabs.create({ url: info.verificationUri, active: true });
+        // Store the pending code so the HF device-page content script can
+        // auto-fill it, and append ?user_code= as a bonus (ignored by HF if
+        // unsupported, used if it is).
+        await chrome.storage.local.set({
+          [PENDING_DEVICE_CODE_KEY]: { userCode: info.userCode, expiresAt: info.expiresAt },
+        });
+        const url = `${info.verificationUri}${info.verificationUri.includes('?') ? '&' : '?'}user_code=${encodeURIComponent(info.userCode)}`;
+        chrome.tabs.create({ url, active: true });
       },
       HF_OAUTH_CLIENT_ID || undefined,
       undefined,
@@ -87,6 +93,8 @@ async function signInWithHf() {
     signInState = 'error';
   } finally {
     abortSignIn = null;
+    // Clear the pending code regardless of outcome (done/cancel/error/expired).
+    void chrome.storage.local.remove(PENDING_DEVICE_CODE_KEY);
   }
 }
 

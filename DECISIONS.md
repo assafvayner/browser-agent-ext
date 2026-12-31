@@ -28,6 +28,51 @@
   flows → extension can do "Sign in with HF" without a backend. Device code preferred:
   no redirect URI registration needed. Scopes to verify in M0.
 
+## Round 3 (dual subagent review — applied)
+
+Two fresh-context reviewers (general code review + test surface review) ran over the
+M0–M2 codebase. Findings applied:
+
+**Security/correctness fixes**
+- **H1**: `close_tab` confirmation now judged against the tab being CLOSED
+  (`actionTabOwned` from `args.tabId`), not the target tab — previously any
+  agent-owned target tab made every `close_tab` skip confirmation.
+- **H2**: `open_tab` now passes the denylist + http(s)-only check (was
+  unguarded; `open_tab` could open `chrome://` URLs).
+- **M1**: `navigate` no longer accepts an arbitrary `args.tabId` (schema + gate);
+  it always targets the designated tab. Scoping now covers navigation.
+- **H3**: stale/reused tab ids — `chrome.tabs.onRemoved` prunes
+  `agentOwnedTabIds` + `targetTabIds`; `onStartup` clears both (ids are
+  meaningless after restart).
+- **M3**: webfetch store: `unlimitedStorage` permission + cumulative-size
+  eviction (`evictDocs`), not just count.
+- **M4**: custom provider ids are collision-free (`custom-<timestamp36>`).
+- **M2**: danger mode now has the designed-in visibility: side-panel banner,
+  overlay status cue on engage, and type-to-confirm ("ENABLE") to enable.
+- **M5**: overlay shadow root is `closed` + MutationObserver re-attach if the
+  page removes the host. Documented as advisory, not a trust anchor.
+- **M6**: designating a new target disengages the previous tab's overlay.
+- **L1–L3**: background reuses the defensive `loadSettings`; dead
+  `CONTENT_TOOLS`/`TAB_TOOLS` exports removed; model-refresh race guarded;
+  stop() resolves confirm cards; webfetch_read offset clamped; stray syntax
+  cleaned; last-step tool results now reach the model via a final tool-less turn.
+- **Self-review addition**: corrupt `dangerMode` strings no longer enable danger
+  mode (fail-closed, strict boolean).
+
+**Tests added** (from the test-surface review's ADD list; SKIP/OPTIONAL items ignored):
+`test/policy.test.ts` (gate matrix incl. H1/M1/H2 regressions),
+`test/providers.test.ts` (both catalog schemas + pickDefaultModel),
+`test/settings.test.ts` (corrupt-storage self-healing, fail-closed dangerMode),
+`test/webfetch.test.ts` (paging/search/eviction, after extracting pure logic to
+`src/lib/webfetch.ts`), `test/tools.test.ts` (schema sanity), +2 SSE cases
+(split multibyte UTF-8, null body). Smoke test got the missing skip guard
+(P0: `pnpm test` was red-by-default without HF_TOKEN) + `HF_MODEL` env override.
+
+**Deferred (milestone work, not review gaps)**: conversation persistence +
+checkpointing, token/wall-clock budget guards, `Alt+Shift+A` command, ref
+freshness position-bucket check, screenshot/read_selection/execute_script
+implementations (gate entries kept for the future tools).
+
 ## Round 2 (answered — design frozen)
 
 | # | Topic | Decision |

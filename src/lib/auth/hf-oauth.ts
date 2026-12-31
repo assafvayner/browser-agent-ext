@@ -22,6 +22,13 @@ const HF_OAUTH_BASE = 'https://huggingface.co/oauth';
 export const HF_OAUTH_SCOPE = 'openid profile inference-api';
 
 /**
+ * chrome.storage key holding the pending device code while the user
+ * authorizes in the browser. The HF device-page content script
+ * (hf-device.content.ts) reads it to auto-fill the code.
+ */
+export const PENDING_DEVICE_CODE_KEY = 'pendingDeviceCode';
+
+/**
  * Client id of the public OAuth app shipped with the build.
  * Register the app per docs/hf-oauth-setup.md and paste the id here (or set
  * it via WXT env: WXT_PUBLIC_HF_OAUTH_CLIENT_ID).
@@ -118,16 +125,21 @@ export async function pollDeviceToken(
 
 /**
  * Full device flow: show the user the code + URL, poll until done.
- * Calls onPrompt with the human-facing instructions.
+ * Calls onPrompt with the human-facing instructions (including an expiry
+ * timestamp so the autofill content script knows when the code is stale).
  */
 export async function runDeviceFlow(
-  onPrompt: (info: { userCode: string; verificationUri: string }) => void,
+  onPrompt: (info: { userCode: string; verificationUri: string; expiresAt: number }) => void,
   clientId?: string,
   scope?: string,
   signal?: AbortSignal,
 ): Promise<HfTokenResult> {
   const start = await startDeviceFlow(clientId, scope);
-  onPrompt({ userCode: start.user_code, verificationUri: start.verification_uri });
+  onPrompt({
+    userCode: start.user_code,
+    verificationUri: start.verification_uri,
+    expiresAt: Date.now() + (start.expires_in ?? 300) * 1000,
+  });
 
   let intervalMs = (start.interval ?? 5) * 1000;
   const deadline = Date.now() + (start.expires_in ?? 300) * 1000;
