@@ -35,6 +35,8 @@ let targetTab = $state<TabInfo | null>(null);
 let confirmResolver: ((ok: boolean) => void) | null = null;
 let bootError = $state('');
 let modelsGen = 0;
+/** Context notes (e.g. fresh grants) injected into the next run (feedback #6). */
+let contextNotes = $state<string[]>([]);
 
 onMount(async () => {
   try {
@@ -63,7 +65,9 @@ async function boot() {
   // Pick up settings changes made elsewhere (e.g. signing in with Hugging
   // Face in the options tab) without needing to close/reopen the panel.
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes['settings'] && !running) {
+    // Fires mid-run too: grants are recorded as context notes for the next
+    // run (onSettingsChanged skips catalog refetches while running).
+    if (area === 'local' && changes['settings']) {
       void onSettingsChanged();
     }
   });
@@ -73,16 +77,30 @@ async function onSettingsChanged() {
   try {
     const prev = settings;
     settings = await loadSettings();
+
+    // Feedback #6: announce fresh grants to the agent on its next run, so a
+    // mid-conversation permission grant resumes proactively.
+    const added = settings.targetTabIds.filter((id) => !prev?.targetTabIds.includes(id));
+    if (added.length > 0) {
+      const res = (await chrome.runtime.sendMessage({ type: 'tabs:list' })) as BgToPanel;
+      const tabs = res.type === 'tabs:list' ? res.tabs : [];
+      for (const id of added) {
+        const t = tabs.find((tab) => tab.id === id);
+        contextNotes = [
+          ...contextNotes,
+          `User granted agent control of tab ${id}${t ? ` (${t.title || t.url})` : ''}. Page tools can target it now.`,
+        ];
+      }
+    }
+
     // Credentials may have appeared/disappeared (e.g. OAuth sign-in in the
-    // options tab), and the target-tab grants may have been pruned by the
-    // background (tab closed). Only refetch the model catalog when the inputs
-    // to it actually changed — our own lastUsedModel autosave must not cause
-    // a catalog refetch on every message.
+    // options tab). Only refetch the model catalog when the inputs to it
+    // actually changed — and never mid-run, to avoid disturbing an active run.
     const prevProv = prev?.providers.find((p) => p.id === prev.activeProviderId);
     const nextProv = settings.providers.find((p) => p.id === settings.activeProviderId);
     const credChanged = Boolean(hasCredential(prevProv)) !== Boolean(hasCredential(nextProv));
     const providerChanged = prev?.activeProviderId !== settings.activeProviderId;
-    if (credChanged || providerChanged || models.length === 0) {
+    if (!running && (credChanged || providerChanged || models.length === 0)) {
       await refreshModels();
     }
     await refreshTargetTab();
@@ -189,7 +207,16 @@ async function send() {
   running = true;
   abort = new AbortController();
 
-  const requestMessages: ChatMessage[] = [...history, { role: 'user', content: text }];
+  // Inject pending context notes (e.g. "tab X is now available") as a system
+  // message on this run, then clear them (feedback #6).
+  const requestMessages: ChatMessage[] = [
+    ...(contextNotes.length > 0
+      ? [{ role: 'system' as const, content: contextNotes.join('\n') }]
+      : []),
+    ...history,
+    { role: 'user', content: text },
+  ];
+  contextNotes = [];
   let assistantText = '';
 
   try {

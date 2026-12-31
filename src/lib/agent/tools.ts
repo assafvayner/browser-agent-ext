@@ -97,7 +97,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
     function: {
       name: 'type_text',
       description:
-        'Type text into the input/textarea with the given ref. Set submit=true to press Enter afterwards (form submit).',
+        'Type text into the input/textarea with the given ref. Set submit=true to submit the enclosing form (Enter + requestSubmit) — use this for answer boxes; prefer the fill_and_submit convenience tool when you just want click→type→submit.',
       parameters: {
         type: 'object',
         properties: { ref, text: { type: 'string' }, submit: { type: 'boolean' } },
@@ -166,6 +166,31 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
           selector: { type: 'string' },
           timeoutMs: { type: 'integer' },
         },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'fill_and_submit',
+      description:
+        'Convenience: type text into the field with the given ref and submit the enclosing form (for answer boxes / search boxes). Equivalent to type_text with submit=true.',
+      parameters: {
+        type: 'object',
+        properties: { ref, text: { type: 'string' } },
+        required: ['ref', 'text'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'wait_for_permission',
+      description:
+        'Wait (bounded, up to 60s) until the user grants agent control of a tab. Call this after a denial with error ERR_NO_TARGET or ERR_TAB_NOT_DESIGNATED instead of retrying the blocked tool in a loop. Returns {granted, tabId} or {granted:false, user_action} on timeout.',
+      parameters: {
+        type: 'object',
+        properties: { timeoutMs: { type: 'integer', description: 'Max wait; default 10000' } },
       },
     },
   },

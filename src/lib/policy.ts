@@ -11,8 +11,19 @@ import type { AppSettings } from '@/shared/types';
 
 export type Decision =
   | { allow: true }
-  | { allow: false; reason: string }
+  | {
+      allow: false;
+      /** Machine-readable code, e.g. ERR_NO_TARGET (feedback #1). */
+      code: string;
+      message: string;
+      /** Exact human-facing action the user must take (relay verbatim). */
+      userAction: string;
+    }
   | { allow: 'confirm'; reason: string };
+
+const USER_ACTION_GRANT_TAB =
+  'Ask the user to focus the tab they want you to control, then click ' +
+  '"Use this tab" in the Browser Agent Ext side panel (the 🎯 chip appears when granted).';
 
 /** Hard denylist: origins the agent may never touch, regardless of mode. */
 const DENYLIST_PREFIXES = [
@@ -69,18 +80,40 @@ export function check(ctx: GateContext): Decision {
 
   // 1. Denylist + scheme restrictions (always, regardless of danger mode).
   if (url && isDeniedUrl(url)) {
-    return { allow: false, reason: `Blocked by denylist: ${url}` };
+    return {
+      allow: false,
+      code: 'ERR_DENIED_DOMAIN',
+      message: `Blocked by denylist: ${url}`,
+      userAction:
+        'The agent is never allowed to touch this origin, in any mode. Ask the user for an alternative task.',
+    };
   }
   if (URL_ARG_TOOLS.has(toolName)) {
     const u = typeof args.url === 'string' ? args.url : '';
     if (!u) {
-      return { allow: false, reason: `${toolName} requires a url argument` };
+      return {
+        allow: false,
+        code: 'ERR_MISSING_ARG',
+        message: `${toolName} requires a url argument`,
+        userAction: 'None — retry the tool with a url argument.',
+      };
     }
     if (isDeniedUrl(u)) {
-      return { allow: false, reason: `Blocked by denylist: ${u}` };
+      return {
+        allow: false,
+        code: 'ERR_DENIED_DOMAIN',
+        message: `Blocked by denylist: ${u}`,
+        userAction:
+          'The agent is never allowed to touch this origin, in any mode. Ask the user for an alternative task.',
+      };
     }
     if (!isHttpUrl(u)) {
-      return { allow: false, reason: `${toolName}: only http(s) URLs are allowed` };
+      return {
+        allow: false,
+        code: 'ERR_BAD_URL_SCHEME',
+        message: `${toolName}: only http(s) URLs are allowed`,
+        userAction: 'None — retry with an http(s) URL.',
+      };
     }
   }
 
@@ -98,12 +131,19 @@ export function check(ctx: GateContext): Decision {
   //    scoped too; it no longer accepts an arbitrary args.tabId).
   if (SCOPED_TOOLS.has(toolName)) {
     if (targetTabId === undefined) {
-      return { allow: false, reason: 'No target tab designated — use "Let agent use this tab"' };
+      return {
+        allow: false,
+        code: 'ERR_NO_TARGET',
+        message: 'No target tab is designated.',
+        userAction: USER_ACTION_GRANT_TAB,
+      };
     }
     if (!agentOwnedTab && !settings.targetTabIds.includes(targetTabId)) {
       return {
         allow: false,
-        reason: 'Tab not designated — user must grant access via "Let agent use this tab"',
+        code: 'ERR_TAB_NOT_DESIGNATED',
+        message: `Tab ${targetTabId} has not been granted to the agent.`,
+        userAction: USER_ACTION_GRANT_TAB,
       };
     }
   }

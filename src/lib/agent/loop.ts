@@ -23,7 +23,17 @@ Output formatting:
   for multi-section answers, and Markdown links for URLs.
 - Do NOT emit raw HTML — it is shown as literal text, not rendered.
 - Do not wrap your whole answer in a code fence unless it is genuinely all code.
-- Keep answers compact; this is a narrow chat panel, not a document.`;
+- Keep answers compact; this is a narrow chat panel, not a document.
+
+Tool denials and errors:
+- Denied tool calls return structured JSON: {error, message, user_action}. Relay
+  user_action to the user verbatim — it names the exact UI element to click.
+  Do not retry a denied call in a loop; the denial will not change by itself.
+- If the denial is ERR_NO_TARGET or ERR_TAB_NOT_DESIGNATED and the user may
+  grant access soon, call wait_for_permission (bounded wait) instead of
+  failing repeatedly, then retry the blocked tool.
+- list_tabs reports per tab: agentOwned, targeted, controllable. A tab you
+  opened with open_tab is immediately controllable and targeted.`;
 
 export type RunEvent =
   | { type: 'assistant_delta'; text: string }

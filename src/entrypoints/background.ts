@@ -7,6 +7,7 @@
 import type { BgToPanel, PanelToBg, TabInfo, ContentRequest } from '@/shared/protocol';
 import { check } from '@/lib/policy';
 import { loadSettings, saveSettings } from '@/lib/settings';
+import type { AppSettings } from '@/shared/types';
 import {
   evictDocs,
   pageText,
@@ -151,7 +152,18 @@ async function executeTool(
 
   const allow = decision.allow;
   if (allow === false) {
-    return { type: 'tool:result', callId: call.id, ok: false, result: `Denied: ${decision.reason}` };
+    // Structured denial (feedback #1): code + message + exact user action,
+    // so the agent can relay precise instructions instead of guessing.
+    return {
+      type: 'tool:result',
+      callId: call.id,
+      ok: false,
+      result: JSON.stringify({
+        error: decision.code,
+        message: decision.message,
+        user_action: decision.userAction,
+      }),
+    };
   }
   if (allow === 'confirm' && !approved) {
     return {
@@ -164,7 +176,7 @@ async function executeTool(
   }
 
   try {
-    const result = await runTool(name, args, targetTabId, owned);
+    const result = await runTool(name, args, targetTabId, owned, settings);
     return { type: 'tool:result', callId: call.id, ok: true, result: stringify(result) };
   } catch (err) {
     return { type: 'tool:result', callId: call.id, ok: false, result: (err as Error).message };
@@ -178,21 +190,70 @@ async function runTool(
   args: Record<string, unknown>,
   targetTabId: number | undefined,
   owned: Set<number>,
+  settings: AppSettings,
 ): Promise<RunResult> {
   switch (name) {
     case 'list_tabs': {
+      // Feedback #2: per-tab ownership/target status, consistent and documented.
       const tabs = await chrome.tabs.query({});
       return tabs
         .filter((t) => t.id !== undefined)
-        .map((t) => ({ id: t.id, title: t.title, url: t.url, agentOwned: owned.has(t.id!) }));
+        .map((t) => {
+          const id = t.id!;
+          const agentOwned = owned.has(id);
+          const targeted = settings.targetTabIds.includes(id);
+          return {
+            id,
+            title: t.title,
+            url: t.url,
+            agentOwned,
+            targeted,
+            controllable: agentOwned || targeted,
+          };
+        });
     }
     case 'open_tab': {
       const tab = await chrome.tabs.create({ url: String(args.url), active: true });
       if (tab.id !== undefined) {
+        // Feedback #2: a tab the agent opens is immediately controllable AND
+        // becomes the target (previously it was owned but never designated,
+        // so page tools on it failed with the opaque ERR_NO_TARGET).
         owned.add(tab.id);
         await chrome.storage.local.set({ [AGENT_TABS_KEY]: [...owned] });
+        if (!settings.targetTabIds.includes(tab.id)) {
+          settings.targetTabIds = [...settings.targetTabIds, tab.id];
+          await saveSettings(settings);
+        }
+        return {
+          tabId: tab.id,
+          controllable: true,
+          note: 'New tab is under agent control and is now the target tab.',
+        };
       }
-      return { tabId: tab.id, note: 'New tab is under agent control.' };
+      return { tabId: tab.id, controllable: false };
+    }
+    case 'wait_for_permission': {
+      // Feedback #3: bounded poll until the user grants a tab, so the agent
+      // can resume instead of failing identically forever.
+      const timeoutMs = Math.min(Number(args.timeoutMs) || 10_000, 60_000);
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const fresh = await loadSettings();
+        if (fresh.targetTabIds.length > 0) {
+          const tabId = fresh.targetTabIds[fresh.targetTabIds.length - 1];
+          return {
+            granted: true,
+            tabId,
+            note: 'User granted agent control; page tools may now target this tab.',
+          };
+        }
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      return {
+        granted: false,
+        user_action:
+          'Still no tab granted after the wait. Relay this to the user: focus the tab you want controlled and click "Use this tab" in the Browser Agent Ext side panel. Then retry wait_for_permission or the blocked tool.',
+      };
     }
     case 'close_tab': {
       await chrome.tabs.remove(Number(args.tabId));
@@ -208,6 +269,17 @@ async function runTool(
     }
     case 'webfetch':
       return webfetch(String(args.url), Number(args.maxChars) || WEBFETCH_EXCERPT_DEFAULT);
+    case 'fill_and_submit': {
+      // Feedback #4: convenience alias for the click→type→submit pattern.
+      return sendToContentOrThrow(
+        targetTabId,
+        {
+          type: 'action',
+          action: { kind: 'type', ref: Number(args.ref), text: String(args.text), submit: true },
+        },
+        name,
+      );
+    }
     case 'webfetch_read':
       return webfetchRead(String(args.fetchId), args);
     default: {
@@ -267,6 +339,17 @@ function toContentRequest(name: string, args: Record<string, unknown>): ContentR
   }
 }
 
+async function sendToContentOrThrow(
+  targetTabId: number | undefined,
+  req: ContentRequest,
+  toolName: string,
+): Promise<RunResult> {
+  if (targetTabId === undefined) throw new Error('No target tab designated');
+  const res = await sendToContent(targetTabId, req);
+  if (!res.ok) throw new Error(res.error);
+  return res.result;
+}
+
 async function sendToContent(
   tabId: number,
   req: ContentRequest,
@@ -276,7 +359,33 @@ async function sendToContent(
       | { ok: true; result?: unknown }
       | { ok: false; error: string }
       | undefined;
-    if (!res) return { ok: false, error: 'No response from page agent (is the content script loaded? try reloading the tab)' };
+    if (!res) {
+      return {
+        ok: false,
+        error: JSON.stringify({
+          error: 'ERR_NO_CONTENT_SCRIPT',
+          message: 'No response from the page agent in this tab.',
+          user_action:
+            'Ask the user to reload the target tab once — the page agent only loads at page load, so tabs opened before installing/reloading the extension need one reload.',
+        }),
+      };
+    }
+    if (!res.ok) {
+      const msg = res.error;
+      // Stale refs are the common content-script failure; give the agent the
+      // exact remedy (feedback #1).
+      if (/stale|unknown/i.test(msg)) {
+        return {
+          ok: false,
+          error: JSON.stringify({
+            error: 'ERR_STALE_REF',
+            message: msg,
+            user_action: 'Call get_page_snapshot again to refresh ref ids, then retry the action.',
+          }),
+        };
+      }
+      return { ok: false, error: msg };
+    }
     return res;
   } catch (err) {
     return { ok: false, error: `Content script error: ${(err as Error).message}` };
@@ -340,7 +449,10 @@ async function webfetch(url: string, maxChars: number): Promise<RunResult> {
     title,
     totalChars: text.length,
     excerpt: text.slice(0, maxChars),
-    note: `Full document stored. Use webfetch_read with fetchId="${fetchId}" (offset/limitChars or query) to read more.`,
+    note:
+      `Full document stored. Use webfetch_read with fetchId="${fetchId}" (offset/limitChars or query) to read more. ` +
+      'webfetch has no cookies/session: if the page requires a logged-in account or session state, ' +
+      'use the browser tools on a designated tab instead (feedback #5).',
   };
 }
 

@@ -100,7 +100,27 @@ describe('policy: target-tab scoping', () => {
     for (const toolName of pageTools) {
       const r = check(ctx({ toolName }));
       expect(r.allow, toolName).toBe(false);
+      // Feedback #1: structured, actionable denials.
+      if (r.allow === false) {
+        expect(r.code, toolName).toBe('ERR_NO_TARGET');
+        expect(r.userAction).toContain('Use this tab');
+      }
     }
+  });
+
+  it('denies undesignated tabs with ERR_TAB_NOT_DESIGNATED + user action', () => {
+    const r = check(ctx({ toolName: 'click', targetTabId: 99 }));
+    expect(r.allow).toBe(false);
+    if (r.allow === false) {
+      expect(r.code).toBe('ERR_TAB_NOT_DESIGNATED');
+      expect(r.userAction).toContain('Use this tab');
+    }
+  });
+
+  it('denylist denials carry ERR_DENIED_DOMAIN', () => {
+    const r = check(ctx({ toolName: 'navigate', args: { url: 'chrome://x' } }));
+    expect(r.allow).toBe(false);
+    if (r.allow === false) expect(r.code).toBe('ERR_DENIED_DOMAIN');
   });
 
   it('denies page tools on tabs that are neither designated nor agent-owned', () => {
