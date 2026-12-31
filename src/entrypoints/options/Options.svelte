@@ -3,6 +3,7 @@ import { onMount } from 'svelte';
 import type { AppSettings, ProviderConfig } from '@/shared/types';
 import { loadSettings, saveSettings } from '@/lib/settings';
 import { HF_OAUTH_CLIENT_ID, runDeviceFlow } from '@/lib/auth/hf-oauth';
+import { applyTheme } from '@/lib/theme';
 
 let settings = $state<AppSettings | null>(null);
 let loadError = $state('');
@@ -261,6 +262,26 @@ async function clearAllData() {
     </section>
 
     <section class="card">
+      <div class="card-head"><h2>Appearance</h2></div>
+      <label class="inline">
+        <span>Theme</span>
+        <select
+          value={settings.theme}
+          onchange={(e) => {
+            const v = (e.currentTarget as HTMLSelectElement).value as 'system' | 'light' | 'dark';
+            settings.theme = v;
+            applyTheme(v); // live preview on this page
+            persist();
+          }}
+        >
+          <option value="system">System (match browser/OS)</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+    </section>
+
+    <section class="card">
       <div class="card-head"><h2>Agent behavior</h2></div>
       <label class="inline">
         <span>Max steps per run</span>
@@ -402,17 +423,25 @@ async function clearAllData() {
 
   button {
     padding: 8px 14px;
-    border-radius: 8px;
+    border-radius: 6px;
     border: 1px solid var(--border);
     background: var(--bg);
     color: var(--fg);
   }
 
+  button:hover:not(:disabled) {
+    filter: brightness(0.97);
+  }
+
   button.primary {
     background: var(--accent);
     border-color: var(--accent);
-    color: #fff;
+    color: var(--accent-fg);
     font-weight: 600;
+  }
+
+  button.primary:hover:not(:disabled) {
+    filter: brightness(1.08);
   }
 
   button.primary:disabled {
@@ -434,7 +463,7 @@ async function clearAllData() {
   }
 
   .muted { color: var(--muted); }
-  .small { font-size: 12.5px; }
+  .small { font-size: 12px; }
   .error { color: var(--error); }
 
   .error-card {
@@ -451,7 +480,7 @@ async function clearAllData() {
   }
 
   .status { margin: 0; font-size: 13px; }
-  .status.ok { color: #16a34a; }
+  .status.ok { color: var(--success); }
 
   .device-flow {
     border-top: 1px dashed var(--border);
@@ -510,7 +539,7 @@ async function clearAllData() {
   }
 
   .saved {
-    color: #16a34a;
+    color: var(--success);
     font-size: 13px;
     margin: 0;
   }

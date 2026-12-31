@@ -11,6 +11,12 @@ export default defineConfig({
     // unlimitedStorage: the webfetch doc store can exceed the default 10MB
     // quota (eviction bounds it, but large docs are legitimate).
     permissions: ['sidePanel', 'storage', 'unlimitedStorage', 'tabs'],
+    icons: {
+      '16': 'icon/16.png',
+      '32': 'icon/32.png',
+      '48': 'icon/48.png',
+      '128': 'icon/128.png',
+    },
     // Needed for CORS-free streaming to arbitrary provider endpoints (and webfetch later).
     host_permissions: ['<all_urls>'],
   },

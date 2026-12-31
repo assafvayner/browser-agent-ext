@@ -35,6 +35,8 @@ export interface AppSettings {
   dangerMode: boolean;
   /** Max agent steps per run. */
   maxSteps: number;
+  /** UI theme: follow OS or force light/dark. */
+  theme: 'system' | 'light' | 'dark';
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -58,6 +60,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   targetTabIds: [],
   dangerMode: false,
   maxSteps: 50,
+  theme: 'system',
 };
 
 /** A tool call as streamed/returned by an OpenAI-compatible model. */

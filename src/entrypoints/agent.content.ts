@@ -413,13 +413,15 @@ class Overlay {
         .badge { position:fixed; right:12px; bottom:12px; pointer-events:auto;
           display:flex; gap:8px; align-items:center;
           background:#111827; color:#f9fafb; font:12px system-ui,sans-serif;
-          padding:6px 10px; border-radius:999px; box-shadow:0 2px 8px rgba(0,0,0,.35); }
+          padding:6px 10px; border-radius:999px; box-shadow:0 2px 8px rgba(0,0,0,.35);
+          max-width:40vw; }
+        .badge .txt { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .badge .dot { width:8px; height:8px; border-radius:50%; background:#22c55e; }
         .badge button { all:initial; cursor:pointer; color:#fca5a5; font-weight:600; }
       </style>
       <svg class="ghost" viewBox="0 0 24 24"><path d="M4 2l16 8.5-7 1.8-3.8 6.7z" fill="#111827" stroke="#fff" stroke-width="1.4"/></svg>
       <div class="hl"></div>
-      <div class="badge" hidden><span class="dot"></span><span class="txt">Agent is active</span><button title="Stop the agent">stop</button></div>
+      <div class="badge" hidden><span class="dot"></span><span class="txt">Agent is active</span><button title="Stop the agent">Stop</button></div>
     `;
     this.ghost = this.shadow.querySelector('.ghost')!;
     this.highlight = this.shadow.querySelector('.hl')!;

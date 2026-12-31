@@ -1,4 +1,5 @@
 import { DEFAULT_SETTINGS, type AppSettings, type ProviderConfig } from '@/shared/types';
+import { isTheme } from './theme';
 
 const SETTINGS_KEY = 'settings';
 
@@ -46,6 +47,7 @@ export async function loadSettings(): Promise<AppSettings> {
     // mode (fail-closed on a safety flag).
     dangerMode: raw.dangerMode === true,
     maxSteps: typeof raw.maxSteps === 'number' && raw.maxSteps > 0 ? raw.maxSteps : 50,
+    theme: isTheme(raw.theme) ? raw.theme : 'system',
   };
 }
 

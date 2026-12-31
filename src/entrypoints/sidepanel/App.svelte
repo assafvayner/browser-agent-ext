@@ -317,10 +317,11 @@ function argsPreview(argsText: string): string {
       <span class="chip" title={targetTab.url}>
         🎯 {targetTab.title || targetTab.url}
       </span>
+      
     {:else}
       <span class="muted small">No target tab yet</span>
     {/if}
-    <button onclick={designateCurrentTab}>Let agent use this tab</button>
+    <button onclick={designateCurrentTab} title="Let the agent read and act on this tab">Use this tab</button>
   </div>
 
   {#if bootError}
@@ -362,7 +363,7 @@ function argsPreview(argsText: string): string {
           <div class="tool-head">
             <span class="tool-name">{it.name}</span>
             <span class="tool-args">{argsPreview(it.argsText)}</span>
-            {#if it.status === 'running'}<span class="spin">⏳</span>
+            {#if it.status === 'running'}<span>⏳</span>
             {:else if it.status === 'ok'}<span>✓</span>
             {:else if it.status === 'error'}<span>✗</span>
             {:else if it.status === 'denied'}<span>🚫</span>
@@ -388,7 +389,8 @@ function argsPreview(argsText: string): string {
   <footer>
     <textarea
       rows="2"
-      placeholder="Message… (Enter to send, Shift+Enter for newline)"
+      placeholder="Message…"
+      title="Enter to send, Shift+Enter for newline"
       bind:value={input}
       disabled={running}
       onkeydown={(e) => {
@@ -399,7 +401,7 @@ function argsPreview(argsText: string): string {
       }}
     ></textarea>
     {#if running}
-      <button onclick={stop}>Stop</button>
+      <button class="stop" onclick={stop}>Stop</button>
     {:else}
       <button onclick={send} disabled={!input.trim() || !selectedModel}>Send</button>
     {/if}
@@ -426,6 +428,11 @@ function argsPreview(argsText: string): string {
   }
 
   .icon {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    display: grid;
+    place-items: center;
     background: none;
     border: 1px solid var(--border);
     border-radius: 6px;
@@ -439,7 +446,8 @@ function argsPreview(argsText: string): string {
     border-bottom: 1px solid var(--border);
   }
 
-  .targetbar button {
+  .targetbar button,
+  .setupbar button {
     margin-left: auto;
     font-size: 12px;
     padding: 4px 10px;
@@ -449,12 +457,18 @@ function argsPreview(argsText: string): string {
     white-space: nowrap;
   }
 
+  .targetbar button:hover:not(:disabled),
+  .setupbar button:hover:not(:disabled) {
+    filter: brightness(0.97);
+  }
+
   .chip {
     font-size: 12px;
     border: 1px solid var(--border);
     border-radius: 999px;
     padding: 2px 10px;
-    max-width: 60%;
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -469,11 +483,11 @@ function argsPreview(argsText: string): string {
   }
 
   .dangerbar {
-    padding: 6px 10px;
+    padding: 6px 8px;
     font-size: 12px;
     font-weight: 600;
-    color: #fff;
-    background: #b91c1c;
+    color: var(--accent-fg);
+    background: var(--error);
   }
 
   .setupbar button {
@@ -521,6 +535,13 @@ function argsPreview(argsText: string): string {
 
   .msg.user .bubble { background: var(--user-bubble); }
 
+  /* A10: assistant prose gets a subtle fill so it reads differently from
+     bordered tool cards. */
+  .msg:not(.user) .bubble {
+    background: var(--bg-subtle);
+    border-color: transparent;
+  }
+
   .errorline {
     color: var(--error);
     font-size: 12px;
@@ -536,9 +557,9 @@ function argsPreview(argsText: string): string {
     font-size: 12px;
   }
 
-  .tool.ok { border-left: 3px solid #16a34a; }
+  .tool.ok { border-left: 3px solid var(--success); }
   .tool.error { border-left: 3px solid var(--error); }
-  .tool.denied { border-left: 3px solid #f59e0b; }
+  .tool.denied { border-left: 3px solid var(--warn); }
   .tool.confirm { border-left: 3px solid var(--accent); }
   .tool.running { border-left: 3px solid var(--muted); }
 
@@ -551,6 +572,7 @@ function argsPreview(argsText: string): string {
   .tool-name {
     font-weight: 600;
     font-family: ui-monospace, monospace;
+    flex-shrink: 0;
   }
 
   .tool-args {
@@ -579,7 +601,7 @@ function argsPreview(argsText: string): string {
   }
 
   .confirm button {
-    padding: 3px 12px;
+    padding: 4px 10px;
     border-radius: 6px;
     border: 1px solid var(--border);
     background: none;
@@ -587,8 +609,12 @@ function argsPreview(argsText: string): string {
 
   .confirm .approve {
     background: var(--accent);
-    color: #fff;
+    color: var(--accent-fg);
     border-color: var(--accent);
+  }
+
+  .confirm .approve:hover:not(:disabled) {
+    filter: brightness(1.08);
   }
 
   footer {
@@ -609,7 +635,23 @@ function argsPreview(argsText: string): string {
     border-radius: 6px;
     border: 1px solid var(--border);
     background: var(--accent);
-    color: #fff;
+    color: var(--accent-fg);
+  }
+
+  footer button:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+
+  /* A3: emergency stop reads as stop, not as the primary action. */
+  footer button.stop {
+    background: none;
+    color: var(--error);
+    border-color: var(--error);
+  }
+
+  footer button.stop:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--error) 10%, transparent);
+    filter: none;
   }
 
   footer button:disabled {
