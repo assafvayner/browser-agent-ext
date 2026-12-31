@@ -1,4 +1,4 @@
-import type { ChatEvent, ChatMessage, ModelInfo, ProviderConfig } from '@/shared/types';
+import type { ChatEvent, ChatMessage, ModelInfo, ProviderConfig, ToolCall } from '@/shared/types';
 import { getCredential } from './settings';
 import { parseSse } from './sse';
 
@@ -14,7 +14,7 @@ function authHeaders(provider: ProviderConfig): Record<string, string> {
   if (cred) headers['Authorization'] = `Bearer ${cred}`;
   if (provider.kind === 'openrouter') {
     // Optional attribution headers; harmless if ignored.
-    headers['HTTP-Referer'] = 'https://github.com/browser-agent-ext';
+    headers['HTTP-Referer'] = 'https://github.com/assafvayner/browser-agent-ext';
     headers['X-Title'] = 'Browser Agent Ext';
   }
   return headers;
@@ -24,7 +24,29 @@ function trimBase(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '');
 }
 
-/** List models from a /models endpoint. Falls back to provider.models if set. */
+/* ---------------- model catalog ---------------- */
+
+/** Raw shapes seen in the wild; we parse defensively. */
+interface RawModel {
+  id?: string;
+  name?: string;
+  canonical_slug?: string;
+  context_length?: number;
+  supported_parameters?: string[];
+  architecture?: { input_modalities?: string[] };
+  providers?: Array<{
+    status?: string;
+    supports_tools?: boolean;
+    context_length?: number;
+  }>;
+}
+
+/**
+ * List models from a /models endpoint. Handles both the HF router schema
+ * (per-provider `supports_tools`, `architecture.input_modalities`) and the
+ * OpenAI/OpenRouter schema (`supported_parameters`). Falls back to
+ * provider.models when configured.
+ */
 export async function listModels(provider: ProviderConfig): Promise<ModelInfo[]> {
   if (provider.models && provider.models.length > 0) {
     return provider.models.map((id) => ({ id }));
@@ -35,54 +57,67 @@ export async function listModels(provider: ProviderConfig): Promise<ModelInfo[]>
   if (!res.ok) {
     throw new Error(`List models failed: ${res.status} ${res.statusText}`);
   }
-  const body = (await res.json()) as {
-    data?: Array<{
-      id?: string;
-      name?: string;
-      canonical_slug?: string;
-      context_length?: number;
-      supported_parameters?: string[];
-    }>;
-  };
-  const models = (body.data ?? [])
-    .map((m) => {
-      const id = m.id ?? m.canonical_slug ?? m.name;
-      if (!id) return null;
-      const params = m.supported_parameters ?? [];
-      const info: ModelInfo = {
-        id,
-        tools:
-          params.includes('tools') || params.includes('tool_choice') ? true : undefined,
-        // modality flags vary per provider; refine per-adapter later
-        contextLength: m.context_length,
-      };
-      return info;
-    })
+  const body = (await res.json()) as { data?: RawModel[] };
+  return (body.data ?? [])
+    .map(parseModel)
     .filter((m): m is ModelInfo => m !== null);
-  return models;
+}
+
+function parseModel(m: RawModel): ModelInfo | null {
+  const id = m.id ?? m.canonical_slug ?? m.name;
+  if (!id) return null;
+
+  let tools: boolean | undefined;
+  let contextLength = m.context_length;
+  let vision: boolean | undefined;
+
+  if (Array.isArray(m.providers) && m.providers.length > 0) {
+    // HF router schema: tool support per provider; use live providers.
+    const live = m.providers.filter((p) => p.status === undefined || p.status === 'live');
+    const pool = live.length > 0 ? live : m.providers;
+    tools = pool.some((p) => p.supports_tools === true) || undefined;
+    contextLength =
+      contextLength ?? (Math.max(...pool.map((p) => p.context_length ?? 0), 0) || undefined);
+  } else if (Array.isArray(m.supported_parameters)) {
+    // OpenAI/OpenRouter schema.
+    const params = m.supported_parameters;
+    tools =
+      params.includes('tools') || params.includes('tool_choice') ? true : undefined;
+  }
+
+  if (Array.isArray(m.architecture?.input_modalities)) {
+    vision = m.architecture.input_modalities!.includes('image') || undefined;
+  }
+
+  return { id, tools, vision, contextLength };
 }
 
 /**
  * Default-model rule (D18): last-used model if still in the catalog,
  * otherwise the most popular / first tool-capable chat model, deterministic.
+ * No hardcoded model names.
  */
 export function pickDefaultModel(models: ModelInfo[], lastUsed?: string): string | undefined {
   if (models.length === 0) return undefined;
   if (lastUsed && models.some((m) => m.id === lastUsed)) return lastUsed;
   const toolCapable = models.filter((m) => m.tools !== false);
   const pool = toolCapable.length > 0 ? toolCapable : models;
-  // No reliable popularity signal in the OpenAI-compat catalog; use catalog order
-  // (HF router returns its preferred ordering). First entry = our "most popular" proxy.
+  // No reliable popularity signal in the catalog; use catalog order
+  // (HF router returns its preferred ordering). First entry = "most popular" proxy.
   return pool[0]?.id;
 }
+
+/* ---------------- chat streaming ---------------- */
 
 export interface ChatRequest {
   provider: ProviderConfig;
   model: string;
   messages: ChatMessage[];
   signal?: AbortSignal;
-  /** Reserved for M1+; unused in M0. */
+  /** OpenAI-format tool schemas; omitted → no tools sent. */
   tools?: unknown[];
+  /** Optional completion cap (tokens). */
+  maxTokens?: number;
 }
 
 interface SseToolCallDelta {
@@ -92,8 +127,8 @@ interface SseToolCallDelta {
 }
 
 /**
- * Stream a chat completion. Emits deltas; accumulates streamed tool-call
- * fragments and emits them as complete events at the end.
+ * Stream a chat completion. Emits text deltas; accumulates streamed
+ * tool-call fragments and reports them complete on the `done` event.
  */
 export async function* chatStream(req: ChatRequest): AsyncGenerator<ChatEvent> {
   const { provider, model, messages, signal } = req;
@@ -108,6 +143,7 @@ export async function* chatStream(req: ChatRequest): AsyncGenerator<ChatEvent> {
         messages,
         stream: true,
         ...(req.tools ? { tools: req.tools } : {}),
+        ...(req.maxTokens ? { max_tokens: req.maxTokens } : {}),
       }),
     });
   } catch (err) {
@@ -124,8 +160,7 @@ export async function* chatStream(req: ChatRequest): AsyncGenerator<ChatEvent> {
     return;
   }
 
-  // tool-call accumulation across streamed fragments
-  const toolCalls = new Map<number, { id: string; name: string; arguments: string }>();
+  const toolCalls = new Map<number, ToolCall>();
   let finishReason: string | undefined;
 
   try {
@@ -155,10 +190,12 @@ export async function* chatStream(req: ChatRequest): AsyncGenerator<ChatEvent> {
       }
       for (const tc of delta?.tool_calls ?? []) {
         const idx = tc.index ?? 0;
-        const cur = toolCalls.get(idx) ?? { id: '', name: '', arguments: '' };
+        const cur =
+          toolCalls.get(idx) ??
+          ({ id: '', type: 'function', function: { name: '', arguments: '' } } as ToolCall);
         if (tc.id) cur.id = tc.id;
-        if (tc.function?.name) cur.name += tc.function.name;
-        if (tc.function?.arguments) cur.arguments += tc.function.arguments;
+        if (tc.function?.name) cur.function.name += tc.function.name;
+        if (tc.function?.arguments) cur.function.arguments += tc.function.arguments;
         toolCalls.set(idx, cur);
       }
     }
@@ -171,12 +208,8 @@ export async function* chatStream(req: ChatRequest): AsyncGenerator<ChatEvent> {
     return;
   }
 
-  for (const tc of toolCalls.values()) {
-    if (tc.name) {
-      yield { type: 'tool_call', id: tc.id, name: tc.name, arguments: tc.arguments };
-    }
-  }
-  yield { type: 'done', finishReason };
+  const calls = [...toolCalls.values()].filter((c) => c.function.name);
+  yield { type: 'done', finishReason, toolCalls: calls.length > 0 ? calls : undefined };
 }
 
 function truncate(s: string, n: number): string {

@@ -1,28 +1,37 @@
 <script lang="ts">
 import { onMount } from 'svelte';
 import type { AppSettings, ChatMessage, ModelInfo, ProviderConfig } from '@/shared/types';
+import type { BgToPanel, TabInfo } from '@/shared/protocol';
 import { loadSettings, saveSettings } from '@/lib/settings';
-import { chatStream, listModels, pickDefaultModel } from '@/lib/providers';
+import { listModels, pickDefaultModel } from '@/lib/providers';
+import { runAgent, type RunEvent } from '@/lib/agent/loop';
 
-interface UiMessage extends ChatMessage {
-  /** true while the assistant message is still streaming */
-  streaming?: boolean;
-  error?: boolean;
-}
+type UiItem =
+  | { kind: 'user'; text: string }
+  | { kind: 'assistant'; text: string; streaming?: boolean }
+  | {
+      kind: 'tool';
+      callId: string;
+      name: string;
+      argsText: string;
+      status: 'running' | 'ok' | 'error' | 'denied' | 'confirm';
+      result?: string;
+      reason?: string;
+    }
+  | { kind: 'error'; message: string };
 
 let settings = $state<AppSettings | null>(null);
 let models = $state<ModelInfo[]>([]);
 let modelsLoading = $state(false);
 let modelError = $state('');
 let selectedModel = $state('');
-let messages = $state<UiMessage[]>([]);
+let items = $state<UiItem[]>([]);
 let input = $state('');
 let running = $state(false);
 let abort: AbortController | null = null;
-
-const SYSTEM_PROMPT =
-  'You are Browser Agent Ext, an assistant running inside the user\'s Chrome browser. ' +
-  'Be concise and helpful. (Browser control tools arrive in milestone M1/M2.)';
+let history = $state<ChatMessage[]>([]);
+let targetTab = $state<TabInfo | null>(null);
+let confirmResolver: ((ok: boolean) => void) | null = null;
 
 onMount(async () => {
   settings = await loadSettings();
@@ -31,7 +40,13 @@ onMount(async () => {
     settings.activeProviderId = first?.id ?? settings.providers[0]?.id;
     await saveSettings(settings);
   }
+  await refreshTargetTab();
   await refreshModels();
+
+  // Stop requests coming from the in-page overlay badge.
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg?.type === 'overlay:stopRequested' && running) stop();
+  });
 });
 
 function hasCredential(p: ProviderConfig): boolean {
@@ -42,6 +57,32 @@ function activeProvider(): ProviderConfig | undefined {
   return settings?.providers.find((p) => p.id === settings.activeProviderId);
 }
 
+async function refreshTargetTab() {
+  if (!settings || settings.targetTabIds.length === 0) {
+    targetTab = null;
+    return;
+  }
+  const res = (await chrome.runtime.sendMessage({ type: 'tabs:list' })) as BgToPanel;
+  if (res.type === 'tabs:list') {
+    const ids = settings.targetTabIds;
+    const tab = res.tabs.find((t) => t.id === ids[ids.length - 1]) ?? null;
+    targetTab = tab;
+  }
+}
+
+async function designateCurrentTab() {
+  if (!settings) return;
+  const res = (await chrome.runtime.sendMessage({ type: 'tabs:getActive' })) as BgToPanel;
+  if (res.type !== 'tabs:active' || !res.tab) return;
+  if (!settings.targetTabIds.includes(res.tab.id)) {
+    settings.targetTabIds = [...settings.targetTabIds, res.tab.id];
+    await saveSettings(settings);
+  }
+  targetTab = res.tab;
+  // Engage the overlay so the agent's presence is visible even while idle (D17).
+  await chrome.runtime.sendMessage({ type: 'overlay:engage', tabId: res.tab.id });
+}
+
 async function refreshModels() {
   const provider = activeProvider();
   if (!provider || !settings) return;
@@ -49,7 +90,7 @@ async function refreshModels() {
   modelError = '';
   selectedModel = '';
   if (!hasCredential(provider)) {
-    modelError = `${provider.name} needs a token/key — open settings.`;
+    modelError = `${provider.name} needs a token/key — open settings (⚙).`;
     return;
   }
   modelsLoading = true;
@@ -79,54 +120,136 @@ async function send() {
   if (!provider || !text || running || !selectedModel || !settings) return;
 
   input = '';
-  const history: ChatMessage[] = messages
-    .filter((m) => !m.error)
-    .map(({ role, content }) => ({ role, content }));
-  const requestMessages: ChatMessage[] = [
-    { role: 'system', content: SYSTEM_PROMPT },
-    ...history,
-    { role: 'user', content: text },
-  ];
-  messages = [...messages, { role: 'user', content: text }, { role: 'assistant', content: '', streaming: true }];
+  items = [...items, { kind: 'user', text }];
+  items = [...items, { kind: 'assistant', text: '', streaming: true }];
   running = true;
   abort = new AbortController();
 
+  const requestMessages: ChatMessage[] = [...history, { role: 'user', content: text }];
+  let assistantText = '';
+
   try {
-    for await (const ev of chatStream({
+    assistantText = await runAgent({
       provider,
       model: selectedModel,
       messages: requestMessages,
+      maxSteps: settings.maxSteps,
       signal: abort.signal,
-    })) {
-      if (ev.type === 'delta') {
-        const last = messages[messages.length - 1];
-        last.content += ev.text;
-        messages = messages; // trigger reactivity
-      } else if (ev.type === 'error') {
-        const last = messages[messages.length - 1];
-        last.error = true;
-        last.content = last.content || ev.message;
-        messages = messages;
-      }
-      // tool_call events: handled from M1 (agent loop) onward.
-    }
+      targetTabId: () => {
+        const s = settings!;
+        return s.targetTabIds.length > 0 ? s.targetTabIds[s.targetTabIds.length - 1] : undefined;
+      },
+      requestConfirm: (req) =>
+        new Promise<boolean>((resolve) => {
+          confirmResolver = resolve;
+          items = items.map((it) =>
+            it.kind === 'assistant' && it.streaming ? { ...it, streaming: false } : it,
+          );
+          items = [
+            ...items,
+            {
+              kind: 'tool',
+              callId: req.callId,
+              name: req.name,
+              argsText: req.argsText,
+              status: 'confirm',
+              reason: req.reason,
+            },
+          ];
+        }),
+      onEvent: (ev: RunEvent) => applyEvent(ev),
+    });
+  } catch (err) {
+    items = [...items, { kind: 'error', message: (err as Error).message }];
   } finally {
-    const last = messages[messages.length - 1];
-    if (last) last.streaming = false;
-    messages = messages;
+    // Finalize any streaming assistant bubble.
+    items = items.map((it) => (it.kind === 'assistant' ? { ...it, streaming: false } : it));
+    history = [
+      ...history,
+      { role: 'user', content: text },
+      { role: 'assistant', content: assistantText || '(no text response)' },
+    ];
     running = false;
     abort = null;
+    confirmResolver = null;
     settings.lastUsedModel[provider.id] = selectedModel;
     saveSettings(settings);
+  }
+
+  function applyEvent(ev: RunEvent) {
+    switch (ev.type) {
+      case 'assistant_delta': {
+        const last = items[items.length - 1];
+        if (last?.kind === 'assistant') {
+          last.text += ev.text;
+          items = items;
+        } else {
+          items = [...items, { kind: 'assistant', text: ev.text, streaming: true }];
+        }
+        break;
+      }
+      case 'tool_call': {
+        items = items.map((it) => (it.kind === 'assistant' && it.streaming ? { ...it, streaming: false } : it));
+        items = [
+          ...items,
+          { kind: 'tool', callId: ev.callId, name: ev.name, argsText: ev.argsText, status: 'running' },
+        ];
+        break;
+      }
+      case 'tool_result': {
+        items = items.map((it) =>
+          it.kind === 'tool' && it.callId === ev.callId
+            ? { ...it, status: ev.ok ? ('ok' as const) : ('error' as const), result: ev.result }
+            : it,
+        );
+        items = items;
+        break;
+      }
+      case 'denied': {
+        items = items.map((it) =>
+          it.kind === 'tool' && it.callId === ev.callId ? { ...it, status: 'denied' as const } : it,
+        );
+        items = items;
+        break;
+      }
+      case 'error':
+        items = [...items, { kind: 'error', message: ev.message }];
+        break;
+      case 'done':
+        break;
+      case 'confirm_required':
+      case 'step_start':
+        break;
+    }
   }
 }
 
 function stop() {
   abort?.abort();
+  confirmResolver?.(false);
+}
+
+function resolveConfirm(ok: boolean) {
+  confirmResolver?.(ok);
+  confirmResolver = null;
+  items = items.map((it) =>
+    it.kind === 'tool' && it.status === 'confirm' ? { ...it, status: ok ? ('running' as const) : ('denied' as const) } : it,
+  );
 }
 
 function openSettings() {
   chrome.runtime.openOptionsPage?.();
+}
+
+function argsPreview(argsText: string): string {
+  try {
+    const obj = JSON.parse(argsText || '{}') as Record<string, unknown>;
+    return Object.entries(obj)
+      .map(([k, v]) => `${k}: ${String(v).slice(0, 60)}`)
+      .join(', ');
+  } catch {
+    return argsText.slice(0, 120);
+  }
 }
 </script>
 
@@ -150,21 +273,63 @@ function openSettings() {
     <button class="icon" title="Settings" onclick={openSettings}>⚙</button>
   </header>
 
+  <div class="targetbar">
+    {#if targetTab}
+      <span class="chip" title={targetTab.url}>
+        🎯 {targetTab.title || targetTab.url}
+      </span>
+    {:else}
+      <span class="muted small">No target tab yet</span>
+    {/if}
+    <button onclick={designateCurrentTab}>Let agent use this tab</button>
+  </div>
+
   {#if modelError}
-    <p class="error small">{modelError}</p>
+    <p class="error small pad">{modelError}</p>
   {/if}
 
   <section class="chat">
-    {#if messages.length === 0}
+    {#if items.length === 0}
       <p class="muted empty">
-        Ask away. M0: streaming chat with open models via Hugging Face / OpenRouter /
-        custom endpoints. Browser-control tools land in M1–M2.
+        1. Open a page you want help with.<br />
+        2. Click "Let agent use this tab".<br />
+        3. Ask me to do something.<br /><br />
+        <span class="small">(Reload the page once after installing the extension so the
+        page agent can load.)</span>
       </p>
     {/if}
-    {#each messages as m, i (i)}
-      <div class="msg {m.role} {m.error ? 'error-msg' : ''}">
-        <div class="bubble">{m.content}{#if m.streaming && !m.content}…{/if}</div>
-      </div>
+    {#each items as it, i (i)}
+      {#if it.kind === 'user'}
+        <div class="msg user"><div class="bubble">{it.text}</div></div>
+      {:else if it.kind === 'assistant'}
+        <div class="msg"><div class="bubble">{it.text}{#if it.streaming && !it.text}…{/if}</div></div>
+      {:else if it.kind === 'error'}
+        <div class="errorline">⚠ {it.message}</div>
+      {:else if it.kind === 'tool'}
+        <div class="tool {it.status}">
+          <div class="tool-head">
+            <span class="tool-name">{it.name}</span>
+            <span class="tool-args">{argsPreview(it.argsText)}</span>
+            {#if it.status === 'running'}<span class="spin">⏳</span>
+            {:else if it.status === 'ok'}<span>✓</span>
+            {:else if it.status === 'error'}<span>✗</span>
+            {:else if it.status === 'denied'}<span>🚫</span>
+            {/if}
+          </div>
+          {#if it.result}
+            <div class="tool-result">{it.result.slice(0, 400)}{#if it.result.length > 400}…{/if}</div>
+          {/if}
+          {#if it.status === 'confirm'}
+            <div class="confirm">
+              <div>{it.reason}</div>
+              <div class="row">
+                <button class="approve" onclick={() => resolveConfirm(true)}>Approve</button>
+                <button onclick={() => resolveConfirm(false)}>Deny</button>
+              </div>
+            </div>
+          {/if}
+        </div>
+      {/if}
     {/each}
   </section>
 
@@ -214,14 +379,39 @@ function openSettings() {
     border-radius: 6px;
   }
 
-  .small {
-    font-size: 12px;
-    margin: 6px 8px 0;
+  .targetbar {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
   }
 
-  .error {
-    color: var(--error);
+  .targetbar button {
+    margin-left: auto;
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: none;
+    white-space: nowrap;
   }
+
+  .chip {
+    font-size: 12px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 2px 10px;
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pad { padding: 0 8px; }
+  .small { font-size: 12px; }
+  .error { color: var(--error); }
+  .muted { color: var(--muted); }
 
   .chat {
     flex: 1;
@@ -237,15 +427,11 @@ function openSettings() {
     margin: auto;
     text-align: center;
     padding: 0 16px;
+    line-height: 1.5;
   }
 
-  .msg {
-    display: flex;
-  }
-
-  .msg.user {
-    justify-content: flex-end;
-  }
+  .msg { display: flex; }
+  .msg.user { justify-content: flex-end; }
 
   .bubble {
     max-width: 92%;
@@ -256,17 +442,76 @@ function openSettings() {
     overflow-wrap: anywhere;
   }
 
-  .msg.user .bubble {
-    background: var(--user-bubble);
-  }
+  .msg.user .bubble { background: var(--user-bubble); }
 
-  .error-msg .bubble {
-    border-color: var(--error);
+  .errorline {
     color: var(--error);
+    font-size: 12px;
+    padding: 4px 8px;
+    border: 1px solid var(--error);
+    border-radius: 8px;
   }
 
-  .muted {
+  .tool {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+
+  .tool.ok { border-left: 3px solid #16a34a; }
+  .tool.error { border-left: 3px solid var(--error); }
+  .tool.denied { border-left: 3px solid #f59e0b; }
+  .tool.confirm { border-left: 3px solid var(--accent); }
+  .tool.running { border-left: 3px solid var(--muted); }
+
+  .tool-head {
+    display: flex;
+    gap: 6px;
+    align-items: baseline;
+  }
+
+  .tool-name {
+    font-weight: 600;
+    font-family: ui-monospace, monospace;
+  }
+
+  .tool-args {
     color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+
+  .tool-result {
+    margin-top: 4px;
+    color: var(--muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 120px;
+    overflow-y: auto;
+  }
+
+  .confirm { margin-top: 6px; }
+
+  .confirm .row {
+    display: flex;
+    gap: 6px;
+    margin-top: 6px;
+  }
+
+  .confirm button {
+    padding: 3px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: none;
+  }
+
+  .confirm .approve {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
   }
 
   footer {

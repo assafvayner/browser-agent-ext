@@ -5,15 +5,20 @@
  * so the extension can obtain an inference token without any backend or redirect
  * URI registration (DESIGN §3, decision D14).
  *
- * NOTE: the exact device-flow endpoint names below follow HF's OAuth docs
- * (https://huggingface.co/docs/hub/oauth) and MUST be verified against the live
- * server in M0. If HF does not expose a device endpoint for our client type,
- * fall back to auth-code + PKCE (see docs/hf-oauth-setup.md).
+ * Endpoints VERIFIED against the live server (Dec 2026):
+ *   - device code: POST https://huggingface.co/oauth/device
+ *   - token:       POST https://huggingface.co/oauth/token
+ *     (grant_type=urn:ietf:params:oauth:grant-type:device_code)
+ * Scopes: `inference-api` = "Make inference requests to Inference Providers on
+ * behalf of the user" (per https://huggingface.co/docs/hub/oauth).
+ * Access tokens expire after 8h by default; refresh tokens (returned by the
+ * device flow) live 3 months of inactivity — auto-refresh is a TODO, users can
+ * re-sign-in meanwhile.
  */
 
 const HF_OAUTH_BASE = 'https://huggingface.co/oauth';
 
-/** Default scopes: identity + inference-provider access. Verify names in M0. */
+/** Scopes: identity + Inference Providers access. */
 export const HF_OAUTH_SCOPE = 'openid profile inference-api';
 
 /**
@@ -40,6 +45,7 @@ export interface HfTokenResult {
   /** epoch ms */
   expiresAt?: number;
   scope?: string;
+  refreshToken?: string;
 }
 
 async function formPost(url: string, params: Record<string, string>): Promise<Response> {
@@ -59,7 +65,7 @@ export async function startDeviceFlow(
       'No HF OAuth client id configured. See docs/hf-oauth-setup.md to register a public OAuth app, or paste an HF token in settings instead.',
     );
   }
-  const res = await formPost(`${HF_OAUTH_BASE}/device/code`, {
+  const res = await formPost(`${HF_OAUTH_BASE}/device`, {
     client_id: clientId,
     scope,
   });
@@ -94,6 +100,7 @@ export async function pollDeviceToken(
       expiresAt:
         typeof body.expires_in === 'number' ? Date.now() + body.expires_in * 1000 : undefined,
       scope: body.scope,
+      refreshToken: body.refresh_token,
     };
   }
   switch (body.error) {
@@ -131,7 +138,12 @@ export async function runDeviceFlow(
     const result = await pollDeviceToken(start.device_code, clientId);
     switch (result.status) {
       case 'ok':
-        return { accessToken: result.accessToken, expiresAt: result.expiresAt, scope: result.scope };
+        return {
+          accessToken: result.accessToken,
+          expiresAt: result.expiresAt,
+          scope: result.scope,
+          refreshToken: result.refreshToken,
+        };
       case 'pending':
         continue;
       case 'slow_down':

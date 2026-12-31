@@ -57,7 +57,12 @@ async function signInWithHf() {
       abortSignIn.signal,
     );
     const hf = settings!.providers.find((p) => p.id === 'huggingface')!;
-    hf.oauth = { accessToken: token.accessToken, expiresAt: token.expiresAt, scope: token.scope };
+    hf.oauth = {
+      accessToken: token.accessToken,
+      expiresAt: token.expiresAt,
+      scope: token.scope,
+      refreshToken: token.refreshToken,
+    };
     hf.authMode = 'oauth';
     await persist();
     signInState = 'done';
@@ -166,6 +171,45 @@ function cancelSignIn() {
       </p>
     </section>
 
+    <section class="card">
+      <h2>Agent</h2>
+      <label>
+        Max steps per run
+        <input
+          type="number"
+          min="1"
+          max="200"
+          value={settings.maxSteps}
+          onchange={(e) => {
+            settings.maxSteps = Number((e.currentTarget as HTMLInputElement).value) || 50;
+            persist();
+          }}
+        />
+      </label>
+      <label class="danger-toggle">
+        <input
+          type="checkbox"
+          checked={settings.dangerMode}
+          onchange={(e) => {
+            const cb = e.currentTarget as HTMLInputElement;
+            if (cb.checked && !confirm('Danger mode: the agent will act WITHOUT confirmations.\n\nThe denylist and target-tab scoping still apply.\n\nEnable?')) {
+              cb.checked = false;
+              return;
+            }
+            settings.dangerMode = cb.checked;
+            persist();
+          }}
+        />
+        <span>
+          <strong>⚠ Dangerously skip permissions</strong><br />
+          <span class="muted small">
+            Bypasses confirmation prompts only. Denylist and target-tab scoping still apply.
+            Every action is still shown in the timeline.
+          </span>
+        </span>
+      </label>
+    </section>
+
     {#if saved}
       <p class="saved">Saved ✓</p>
     {/if}
@@ -266,5 +310,21 @@ function cancelSignIn() {
 
   .saved {
     color: green;
+  }
+
+  h2 {
+    font-size: 15px;
+    margin: 0;
+  }
+
+  .danger-toggle {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .danger-toggle input {
+    width: auto;
+    margin-top: 3px;
   }
 </style>

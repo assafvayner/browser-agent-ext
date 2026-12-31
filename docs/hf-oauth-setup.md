@@ -12,10 +12,8 @@ redirect URI). One-time setup:
    - **Name**: Browser Agent Ext (anything).
    - **Redirect URIs**: none needed for device flow (add one only if you later
      enable the PKCE fallback).
-   - **Scopes**: `openid`, `profile`, plus the inference-provider scope
-     (verify the exact scope name against HF docs at implementation time;
-     `inference-api` is the current placeholder — the code in
-     `src/lib/auth/hf-oauth.ts` uses `HF_OAUTH_SCOPE`).
+   - **Scopes**: `openid`, `profile`, `inference-api` (the code in
+     `src/lib/auth/hf-oauth.ts` requests exactly these).
    - **Client secret**: choose **none / delete the secret** → public app
      (PKCE / device-code only).
 3. Copy the **Client ID**.
@@ -32,17 +30,19 @@ Either:
 
 - or paste it as the default in `src/lib/auth/hf-oauth.ts` (`HF_OAUTH_CLIENT_ID`).
 
-## 3. Verify the device-flow endpoints (M0 task)
+## 3. Endpoints — VERIFIED (Dec 2026)
 
-The implementation targets `https://huggingface.co/oauth/device/code` and
-`https://huggingface.co/oauth/token` with grant
-`urn:ietf:params:oauth:grant-type:device_code`, per HF's OAuth docs. During M0,
-verify against the live server (and HF's OIDC metadata at
-`https://huggingface.co/hfoauth/.well-known/openid-configuration` if present).
-If device flow is unavailable for public apps, implement the **auth-code + PKCE**
-fallback (register a redirect URI, e.g. an extension page, and swap
-`startDeviceFlow`/`pollDeviceToken` for an authorize-redirect flow) — the rest of
-the token plumbing (`ProviderConfig.oauth`) is unchanged.
+- Device code: `POST https://huggingface.co/oauth/device` with `client_id` (+ `scope`).
+  Returns `{ device_code, user_code, verification_uri, expires_in }`;
+  `verification_uri` is `https://hf.co/oauth/device`.
+- Token: `POST https://huggingface.co/oauth/token` with
+  `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `device_code`, `client_id`.
+  Public apps (no secret) work as-is.
+- Access tokens expire after **8 hours** by default; the device flow also returns a
+  **refresh token** (3 months of inactivity) — stored in `ProviderConfig.oauth.refreshToken`
+  for future auto-refresh (re-sign-in works meanwhile).
+- Scope `inference-api` = "Make inference requests to Inference Providers on behalf of
+  the user" (confirmed in HF docs' scope list).
 
 ## Fallback
 

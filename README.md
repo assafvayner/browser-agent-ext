@@ -1,51 +1,77 @@
 # Browser Agent Ext
 
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-
 An open browser agent for Chrome: a Gemini/Claude-style assistant with real browser
 control, powered by **open models** — Hugging Face Inference Providers, OpenRouter, or
 any OpenAI-compatible API (Ollama, vLLM, llama.cpp, …). No closed-source model APIs
 required. All state stays local; no server, no telemetry.
 
-**Status: M0 (skeleton).** Streaming chat works; browser-control tools, the in-page
-agent overlay, and MCP support land in M1+.
+**Status: M1/M2 demo.** Streaming chat + a working agent loop: page snapshots,
+click/type/scroll/navigation tools on a user-designated target tab, headless `webfetch`
+with context-window-safe paging, permission gate with confirmations, and the in-page
+agent overlay (cursor ghost, click ripples, element highlight, active badge).
 
 - Repository: https://github.com/assafvayner/browser-agent-ext
 - Design: [`DESIGN.md`](DESIGN.md)
 - Decision log: [`DECISIONS.md`](DECISIONS.md)
 - HF OAuth setup: [`docs/hf-oauth-setup.md`](docs/hf-oauth-setup.md)
 
-## Features (current)
+## Install (sideload)
 
-- Side-panel chat UI (Svelte) with streaming responses.
-- Providers: Hugging Face Inference Providers, OpenRouter, custom
-  OpenAI-compatible endpoints (type the URL; e.g. `http://localhost:11434/v1`).
-- Model picker driven by the live provider catalog; default = last-used model if
-  still available, else first catalog model.
-- "Sign in with Hugging Face" OAuth device flow (needs a client id — see
-  `docs/hf-oauth-setup.md`) or paste an HF token.
+1. **Build**:
+   ```sh
+   pnpm install
+   pnpm build          # → .output/chrome-mv3/
+   ```
+   (or `pnpm dev` for watch mode while developing)
+2. **Load in Chrome**: open `chrome://extensions`, enable **Developer mode**,
+   click **Load unpacked**, select the `.output/chrome-mv3/` folder.
+3. **Configure a provider** (click the extension's ⚙ or open the options page):
+   - **Hugging Face**: click **Sign in with Hugging Face** (OAuth device flow —
+     needs the OAuth client id; see `docs/hf-oauth-setup.md`), or paste an
+     HF token (fine-grained or classic).
+   - **OpenRouter**: paste your API key.
+   - **Custom**: add any OpenAI-compatible endpoint (e.g. Ollama at
+     `http://localhost:11434/v1`). Type the URL explicitly.
+4. Pin the extension and click its toolbar icon to open the **side panel**.
+
+## Demo walkthrough
+
+1. Open any page you want help with (e.g. a search engine, a docs site, a shop).
+2. **Reload the tab once** (so the page agent content script loads — required
+   after installing for tabs that were already open).
+3. In the side panel, click **"Let agent use this tab"**. You'll see the agent
+   badge appear in the page's bottom-right corner — the agent's cursor ghost
+   rests there while idle.
+4. Pick a model (default = last used, else the first tool-capable model in the
+   catalog) and ask something like:
+   - *"What's on this page? Summarize the main headings."*
+   - *"Search for 'chrome extensions api' and open the first result."*
+   - *"Fetch https://example.com and tell me what it says."*
+5. Watch the timeline: each tool call appears as a card (name, args, result).
+   On the page itself, the ghost cursor glides to targets, highlights them, and
+   ripples on clicks. Gated actions (e.g. closing your own tabs) ask for
+   approval in the panel. **Stop** halts mid-run; the in-page badge's *stop*
+   button does too.
+
+## What works / what's next
+
+**Works now**: streaming chat (HF/OpenRouter/custom), model catalog + smart default,
+agent loop with tool calling, page snapshots with ref-id elements, click/type/select/
+key/scroll/hover/wait/navigate/tabs, `webfetch` + `webfetch_read` (long documents are
+paged/searched instead of flooding context), target-tab scoping, denylist, confirmations,
+danger-skip mode, in-page overlay, OAuth device-code sign-in.
+
+**Next (M3+)**: vision models (screenshot + set-of-mark), MCP servers (HF's hosted
+MCP first), permission rule engine + audit log, prompt-injection hardening,
+in-browser/local models, Firefox.
 
 ## Development
 
 ```sh
-pnpm install
-pnpm dev          # watch mode; loads into Chrome via WXT
+pnpm test        # vitest unit tests (live HF smoke test runs only if HF_TOKEN is set)
+pnpm compile     # tsc --noEmit
+pnpm build       # production build
 ```
-
-Then load the unpacked extension from `.output/chrome-mv3/` at
-`chrome://extensions` (Load unpacked), or use `pnpm dev` with Chrome launch
-configured in `wxt.config.ts`.
-
-```sh
-pnpm test         # vitest unit tests
-pnpm build        # production build → .output/chrome-mv3
-```
-
-## Roadmap
-
-M0 chat skeleton → M1 page eyes (snapshots, webfetch) → M2 hands (click/type tools,
-target tabs, in-page overlay, E2E) → M3 vision + model UX → M4 MCP + polish →
-M5 permissions v2 → M6 local/in-browser models. See `DESIGN.md` §11.
 
 ## License
 
