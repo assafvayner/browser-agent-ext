@@ -32,9 +32,12 @@ describe('renderMarkdown: security (untrusted model output)', () => {
     expect(html).toContain('&lt;script&gt;');
   });
 
-  it('neutralizes javascript: links (renders as plain text, no href)', () => {
+  it('neutralizes javascript: links (no <a href> is produced)', () => {
+    // markdown-it renders a rejected link as literal markdown text — the word
+    // "javascript" may appear as inert text; what must never happen is an
+    // anchor with a javascript: href.
     const html = renderMarkdown('[click](javascript:alert(1))');
-    expect(html).not.toContain('javascript');
+    expect(html).not.toContain('<a ');
     expect(html).not.toContain('href=');
   });
 
