@@ -75,7 +75,20 @@ in-browser/local models, Firefox.
 pnpm test        # vitest unit tests (live HF smoke test runs only if HF_TOKEN is set)
 pnpm compile     # tsc --noEmit
 pnpm build       # production build
+pnpm test:e2e    # puppeteer e2e: real Chrome + built extension + mock provider
 ```
+
+The e2e test loads `.output/chrome-mv3` into real Chrome (headless, via
+puppeteer's `enableExtensions`), mocks an OpenAI-compatible SSE endpoint and
+drives the side-panel UI end to end. To run it against a real local server
+instead of the mock (e.g. llama.cpp / Ollama / vLLM):
+
+```sh
+LIVE_BASE_URL=http://127.0.0.1:8080/v1 pnpm test:e2e
+```
+
+It lists models from that endpoint, seeds a provider, sends a prompt through
+the UI and asserts the streamed reply appears.
 
 ## License
 

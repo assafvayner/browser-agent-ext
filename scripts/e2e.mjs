@@ -8,7 +8,12 @@
 // keyboard-toggle command is present in the manifest.
 //
 // Usage: node scripts/e2e.mjs   (or: pnpm test:e2e)
-// Env:   CHROME_BIN  override Chrome binary (default /usr/bin/google-chrome)
+// Env:   CHROME_BIN       override Chrome binary (default /usr/bin/google-chrome)
+//        LIVE_BASE_URL    test against a real OpenAI-compatible server instead
+//                          of the built-in mock, e.g.
+//                          LIVE_BASE_URL=http://127.0.0.1:8080/v1 pnpm test:e2e
+//                          (seeds a provider for it, asks the live model to
+//                          reply "PONG", asserts the reply streams into the UI)
 //
 // Not covered here: chrome.commands keyboard dispatch (Chrome does not expose
 // a programmatic trigger), the in-page overlay (needs a real target tab), and
@@ -25,6 +30,7 @@ const EXT_DIR = path.join(ROOT, '.output', 'chrome-mv3');
 
 const MOCK_TEXT = 'PONG from mock provider';
 const MOCK_CHUNKS = ['PONG from ', 'mock provider'];
+const LIVE_BASE = process.env.LIVE_BASE_URL;
 
 const failures = [];
 function check(name, ok, detail = '') {
@@ -36,32 +42,90 @@ function check(name, ok, detail = '') {
 }
 
 // ---------------------------------------------------------------- mock provider
-const server = http.createServer((req, res) => {
+let server = null;
+let mockPort = 0;
+let seed = null;
+let prompt = 'ping';
+let expectReply = null; // null = literal MOCK_TEXT in DOM
+
+if (LIVE_BASE) {
+  // Live mode: point the panel at a real OpenAI-compatible server.
+  const modelsRes = await fetch(`${LIVE_BASE}/models`).catch(() => null);
+  const modelsJson = modelsRes?.ok ? await modelsRes.json() : null;
+  const modelId = modelsJson?.data?.[0]?.id;
+  if (!modelId) {
+    console.error(`Could not list models at ${LIVE_BASE}/models`);
+    process.exit(1);
+  }
+  prompt = 'Reply with exactly one word: PONG';
+  expectReply = /pong/i;
+  seed = {
+    providers: [
+      {
+        id: 'live',
+        kind: 'openai-compat',
+        name: 'Local live model',
+        baseUrl: LIVE_BASE,
+        enabled: true,
+        apiKey: 'local',
+      },
+    ],
+    activeProviderId: 'live',
+    lastUsedModel: { live: modelId },
+    targetTabIds: [],
+    dangerMode: false,
+    maxSteps: 50,
+    theme: 'system',
+  };
+  console.log(`Live mode: ${modelId} at ${LIVE_BASE}`);
+} else {
+  server = http.createServer((req, res) => {
   // The model picker fetches GET <baseUrl>/models; a 404 there clears the
   // selection and gates sending ("List models failed").
-  if (req.method === 'GET' && req.url.endsWith('/models')) {
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ object: 'list', data: [{ id: 'mock-model', object: 'model' }] }));
-    return;
-  }
-  if (req.method === 'POST' && req.url.endsWith('/chat/completions')) {
-    let body = '';
-    req.on('data', (c) => (body += c));
-    req.on('end', () => {
-      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-      for (const chunk of MOCK_CHUNKS) {
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: chunk } }] })}\n\n`);
-      }
-      res.write('data: [DONE]\n\n');
-      res.end();
-    });
-    return;
-  }
-  res.writeHead(404);
-  res.end();
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const mockPort = server.address().port;
+    if (req.method === 'GET' && req.url.endsWith('/models')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ object: 'list', data: [{ id: 'mock-model', object: 'model' }] }));
+      return;
+    }
+    if (req.method === 'POST' && req.url.endsWith('/chat/completions')) {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        for (const chunk of MOCK_CHUNKS) {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: chunk } }] })}\n\n`);
+        }
+        res.write('data: [DONE]\n\n');
+        res.end();
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  mockPort = server.address().port;
+  seed = {
+    providers: [
+      {
+        id: 'mock',
+        kind: 'openai-compat',
+        name: 'Mock provider',
+        baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+        enabled: true,
+        // The panel gates custom providers behind a credential; the mock
+        // server ignores whatever value this is.
+        apiKey: 'mock-key',
+      },
+    ],
+    activeProviderId: 'mock',
+    lastUsedModel: { mock: 'mock-model' },
+    targetTabIds: [],
+    dangerMode: false,
+    maxSteps: 50,
+    theme: 'system',
+  };
+}
 
 // ---------------------------------------------------------------- launch Chrome
 if (!fs.existsSync(EXT_DIR)) {
@@ -104,51 +168,41 @@ try {
 
   await page.goto(`chrome-extension://${extId}/sidepanel.html`);
 
-  // Seed a custom provider pointed at the mock SSE endpoint.
-  await page.evaluate(
-    (s) => chrome.storage.local.set({ settings: s }),
-    {
-      providers: [
-        {
-          id: 'mock',
-          kind: 'openai-compat',
-          name: 'Mock provider',
-          baseUrl: `http://127.0.0.1:${mockPort}/v1`,
-          enabled: true,
-          // The panel gates custom providers behind a credential; the mock
-          // server ignores whatever value this is.
-          apiKey: 'mock-key',
-        },
-      ],
-      activeProviderId: 'mock',
-      lastUsedModel: { mock: 'mock-model' },
-      targetTabIds: [],
-      dangerMode: false,
-      maxSteps: 50,
-      theme: 'system',
-    },
-  );
+  // Seed the provider under test (mock or live).
+  await page.evaluate((s) => chrome.storage.local.set({ settings: s }), seed);
   await page.reload();
 
   const composer = 'textarea[placeholder="Message…"]';
   await page.waitForSelector(composer, { timeout: 10000 });
   await page.click(composer);
-  await page.type(composer, 'ping');
+  await page.type(composer, prompt);
   await page.keyboard.press('Enter');
 
-  // The streamed mock reply must reach the DOM.
+  // The streamed reply must reach the DOM.
+  const timeout = LIVE_BASE ? 120000 : 20000;
   let streamed = true;
   try {
-    await page.waitForFunction(
-      (txt) => document.body.innerText.includes(txt),
-      { timeout: 20000 },
-      MOCK_TEXT,
-    );
+    if (expectReply) {
+      await page.waitForFunction(
+        (src) => new RegExp(src, 'i').test(document.body.innerText),
+        { timeout },
+        expectReply.source,
+      );
+    } else {
+      await page.waitForFunction(
+        (txt) => document.body.innerText.includes(txt),
+        { timeout },
+        MOCK_TEXT,
+      );
+    }
   } catch {
     streamed = false;
   }
-  check('side panel streams a mock assistant reply', streamed,
-    streamed ? '' : 'mock reply never appeared in the DOM');
+  check(
+    LIVE_BASE ? 'side panel streams a reply from the live model' : 'side panel streams a mock assistant reply',
+    streamed,
+    streamed ? '' : `no reply appeared in the DOM within ${timeout}ms`,
+  );
   check('side panel page has no console/page errors', pageErrors.length === 0,
     pageErrors.join(' | '));
   check('service worker has no console errors', swErrors.length === 0, swErrors.join(' | '));
@@ -160,6 +214,7 @@ try {
   await options.goto(`chrome-extension://${extId}/options.html`);
   // The provider name lives in an input value, not in body text; assert on
   // the rendered row type + the seeded base URL in the inputs.
+  const urlPart = new URL(seed.providers[0].baseUrl).host;
   let optionsOk = false;
   try {
     await options.waitForFunction(
@@ -171,7 +226,7 @@ try {
         return text.includes('openai-compat') && hasUrl;
       },
       { timeout: 10000 },
-      `127.0.0.1:${mockPort}`,
+      urlPart,
     );
     optionsOk = true;
   } catch {
@@ -189,7 +244,7 @@ try {
   );
 } finally {
   await browser.close();
-  server.close();
+  server?.close();
 }
 
 if (failures.length > 0) {
