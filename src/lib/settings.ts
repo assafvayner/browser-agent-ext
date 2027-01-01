@@ -100,6 +100,18 @@ export function getProvider(settings: AppSettings, id: string): ProviderConfig |
   return settings.providers.find((p) => p.id === id);
 }
 
+/**
+ * Whether a provider's endpoint will reject unauthenticated requests.
+ *
+ * HF router and OpenRouter always require a credential. OpenAI-compatible
+ * servers (llama.cpp, Ollama, vLLM, LM Studio) commonly run without auth,
+ * so a key there is optional; if a remote one does demand auth, the failing
+ * /models call surfaces as an error in the UI rather than a silent block.
+ */
+export function providerRequiresCredential(provider: ProviderConfig): boolean {
+  return provider.kind === 'huggingface' || provider.kind === 'openrouter';
+}
+
 /** Effective credential for a provider: OAuth token if fresher, else pasted key. */
 export function getCredential(provider: ProviderConfig): string | undefined {
   if (provider.kind === 'huggingface' && provider.oauth?.accessToken) {

@@ -241,6 +241,16 @@ async function clearAllData() {
             <span>API key{p.kind === 'openai-compat' ? ' (optional for local servers)' : ''}</span>
             <input type="password" bind:value={p.apiKey} onchange={persist} autocomplete="off" />
           </label>
+          {#if p.kind === 'openai-compat' && !p.apiKey}
+            <span class="muted small">
+              No key set — requests will be unauthenticated (fine for llama.cpp,
+              Ollama, vLLM on your network).
+            </span>
+          {:else if p.kind !== 'openai-compat' && !p.apiKey}
+            <span class="error small">
+              This provider requires a key — requests will fail without one.
+            </span>
+          {/if}
           {#if p.kind === 'openai-compat'}
             <label>
               <span>Model ids (comma-separated; leave empty to fetch from /models)</span>

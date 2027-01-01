@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadSettings, saveSettings, getCredential } from '@/lib/settings';
+import { loadSettings, saveSettings, getCredential, providerRequiresCredential } from '@/lib/settings';
 import { DEFAULT_SETTINGS, type AppSettings } from '@/shared/types';
 
 // Minimal chrome.storage.local stub.
@@ -116,5 +116,39 @@ describe('getCredential', () => {
 
   it('returns undefined when there is no credential', () => {
     expect(getCredential(DEFAULT_SETTINGS.providers[0]!)).toBeUndefined();
+  });
+});
+describe('providerRequiresCredential', () => {
+  it('is true for providers that mandate auth', () => {
+    expect(
+      providerRequiresCredential({
+        id: 'hf',
+        kind: 'huggingface',
+        name: 'HF',
+        baseUrl: 'https://router.huggingface.co/v1',
+        enabled: true,
+      }),
+    ).toBe(true);
+    expect(
+      providerRequiresCredential({
+        id: 'or',
+        kind: 'openrouter',
+        name: 'OR',
+        baseUrl: 'https://openrouter.ai/api/v1',
+        enabled: true,
+      }),
+    ).toBe(true);
+  });
+
+  it('is false for openai-compat endpoints (keyless local servers)', () => {
+    expect(
+      providerRequiresCredential({
+        id: 'local',
+        kind: 'openai-compat',
+        name: 'Local',
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        enabled: true,
+      }),
+    ).toBe(false);
   });
 });

@@ -67,7 +67,7 @@ if (LIVE_BASE) {
         name: 'Local live model',
         baseUrl: LIVE_BASE,
         enabled: true,
-        apiKey: 'local',
+        // Deliberately keyless: local servers often run without auth.
       },
     ],
     activeProviderId: 'live',
@@ -113,9 +113,7 @@ if (LIVE_BASE) {
         name: 'Mock provider',
         baseUrl: `http://127.0.0.1:${mockPort}/v1`,
         enabled: true,
-        // The panel gates custom providers behind a credential; the mock
-        // server ignores whatever value this is.
-        apiKey: 'mock-key',
+        // Deliberately keyless: openai-compat endpoints may run without auth.
       },
     ],
     activeProviderId: 'mock',
@@ -174,6 +172,18 @@ try {
 
   const composer = 'textarea[placeholder="Message…"]';
   await page.waitForSelector(composer, { timeout: 10000 });
+
+  // A keyless openai-compat provider must be usable AND say so in the UI.
+  let unauthNote = true;
+  try {
+    await page.waitForFunction(
+      () => document.body.innerText.includes('unauthenticated'),
+      { timeout: 10000 },
+    );
+  } catch {
+    unauthNote = false;
+  }
+  check('side panel states the keyless provider runs unauthenticated', unauthNote);
   await page.click(composer);
   await page.type(composer, prompt);
   await page.keyboard.press('Enter');

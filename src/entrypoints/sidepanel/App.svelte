@@ -2,7 +2,7 @@
 import { onMount } from 'svelte';
 import type { AppSettings, ChatMessage, ModelInfo, ProviderConfig } from '@/shared/types';
 import type { BgToPanel, TabInfo } from '@/shared/protocol';
-import { loadSettings, saveSettings } from '@/lib/settings';
+import { loadSettings, providerRequiresCredential, saveSettings } from '@/lib/settings';
 import { listModels, pickDefaultModel } from '@/lib/providers';
 import { renderMarkdown } from '@/lib/markdown';
 import { runAgent, type RunEvent } from '@/lib/agent/loop';
@@ -113,6 +113,17 @@ function hasCredential(p: ProviderConfig): boolean {
   return Boolean(p.apiKey || p.oauth?.accessToken);
 }
 
+/** Active provider runs unauthenticated (keyless local server, on purpose). */
+function unauthActive(): boolean {
+  const p = activeProvider();
+  return Boolean(p) && !hasCredential(p!) && !providerRequiresCredential(p!);
+}
+
+function providerLabelSuffix(p: ProviderConfig): string {
+  if (hasCredential(p)) return '';
+  return providerRequiresCredential(p) ? ' (no key)' : ' (no auth)';
+}
+
 function activeProvider(): ProviderConfig | undefined {
   return settings?.providers.find((p) => p.id === settings.activeProviderId);
 }
@@ -169,7 +180,9 @@ async function refreshModels() {
   models = [];
   modelError = '';
   selectedModel = '';
-  if (!hasCredential(provider)) {
+  // Keyless is only a blocker for providers that mandate auth (HF router,
+  // OpenRouter). OpenAI-compatible local servers run fine without a key.
+  if (providerRequiresCredential(provider) && !hasCredential(provider)) {
     modelError = `${provider.name} needs a token/key — open settings (⚙).`;
     return;
   }
@@ -365,7 +378,7 @@ function argsPreview(argsText: string): string {
   <header>
     <select onchange={onProviderChange} value={settings?.activeProviderId ?? ''}>
       {#each settings?.providers ?? [] as p (p.id)}
-        <option value={p.id}>{p.name}{hasCredential(p) ? '' : ' (no key)'}</option>
+        <option value={p.id}>{p.name}{providerLabelSuffix(p)}</option>
       {/each}
     </select>
     <select onchange={onModelChange} value={selectedModel} disabled={modelsLoading || models.length === 0}>
@@ -401,6 +414,15 @@ function argsPreview(argsText: string): string {
 
   {#if settings?.dangerMode}
     <div class="dangerbar">⚠ Danger mode — the agent acts without confirmations</div>
+  {/if}
+
+  {#if unauthActive()}
+    <div class="setupbar">
+      <p class="muted small">
+        No key set — requests are sent unauthenticated, which is fine for local
+        servers (llama.cpp, Ollama, vLLM).
+      </p>
+    </div>
   {/if}
 
   {#if modelError}
