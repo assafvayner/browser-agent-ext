@@ -1,1 +1,34 @@
-{"name":"browser-agent-ext","private":true,"version":"0.0.0","type":"module","description":"Open browser agent for Chrome: Gemini/Claude-style assistant with browser control, powered by open models via Hugging Face Inference Providers, OpenRouter, or any OpenAI-compatible API.","scripts":{"dev":"wxt","build":"wxt build","build:firefox":"wxt build -b firefox","zip":"wxt zip","compile":"tsc --noEmit","test":"vitest run","postinstall":"wxt prepare"},"packageManager":"pnpm@10.30.1","devDependencies":{"@types/chrome":"^0.3.10","@types/markdown-it":"^14.2.0","@types/node":"^26.6.12","@wxt-dev/module-svelte":"^2.0.5","jsdom":"^31.3.0","sharp":"^0.35.6","svelte":"^5.63.0","typescript":"^7.1.2","vitest":"^5.1.2","wxt":"^0.21.5"},"dependencies":{"markdown-it":"^14.4.1"}}
+{
+  "name": "browser-agent-ext",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Open browser agent for Chrome: Gemini/Claude-style assistant with browser control, powered by open models via Hugging Face Inference Providers, OpenRouter, or any OpenAI-compatible API.",
+  "scripts": {
+    "dev": "wxt",
+    "build": "wxt build",
+    "build:firefox": "wxt build -b firefox",
+    "zip": "wxt zip",
+    "compile": "tsc --noEmit",
+    "test": "vitest run",
+    "postinstall": "wxt prepare",
+    "test:e2e": "node scripts/e2e.mjs"
+  },
+  "packageManager": "pnpm@10.30.1",
+  "devDependencies": {
+    "@types/chrome": "^0.3.10",
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^26.6.12",
+    "@wxt-dev/module-svelte": "^2.0.5",
+    "jsdom": "^31.3.0",
+    "puppeteer-core": "^26.3.0",
+    "sharp": "^0.35.6",
+    "svelte": "^5.63.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wxt": "^0.21.5"
+  },
+  "dependencies": {
+    "markdown-it": "^14.4.1"
+  }
+}
