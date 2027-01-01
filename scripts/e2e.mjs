@@ -15,6 +15,8 @@
 //                          (seeds a provider for it, asks the live model to
 //                          reply "PONG", asserts the reply streams into the UI)
 //
+// LOCAL mode needs a wasm-carrying build: `pnpm build:local-model` first.
+//
 // Not covered here: chrome.commands keyboard dispatch (Chrome does not expose
 // a programmatic trigger), the in-page overlay (needs a real target tab), and
 // live provider calls (see test/chat-smoke.test.ts with HF_TOKEN).
@@ -31,6 +33,11 @@ const EXT_DIR = path.join(ROOT, '.output', 'chrome-mv3');
 const MOCK_TEXT = 'PONG from mock provider';
 const MOCK_CHUNKS = ['PONG from ', 'mock provider'];
 const LIVE_BASE = process.env.LIVE_BASE_URL;
+// LOCAL mode: serve a GGUF from local disk (Range-capable static server, the
+// way wllama's resumable downloader expects) and drive the in-browser
+// inference path (M6/D19): click "Download & load", wait for wasm ready, chat.
+const LOCAL_GGUF = process.env.LOCAL_GGUF;
+const MODE = LOCAL_GGUF ? 'local' : LIVE_BASE ? 'live' : 'mock';
 
 const failures = [];
 function check(name, ok, detail = '') {
@@ -41,6 +48,39 @@ function check(name, ok, detail = '') {
   }
 }
 
+/** Range-capable static file server: wllama downloads with ranged/resumable requests. */
+function startStaticServer(rootDir) {
+  const srv = http.createServer((req, res) => {
+    const name = decodeURIComponent((req.url ?? '/').split('/').pop() ?? '');
+    const file = path.join(rootDir, name);
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const size = fs.statSync(file).size;
+    const range = req.headers.range;
+    const headers = {
+      'content-type': 'application/octet-stream',
+      'accept-ranges': 'bytes',
+      'cache-control': 'no-store',
+    };
+    if (range) {
+      const m = /bytes=(\d*)-(\d*)/.exec(range);
+      const start = m && m[1] ? parseInt(m[1], 10) : 0;
+      const end = m && m[2] ? parseInt(m[2], 10) : size - 1;
+      res.writeHead(206, { ...headers, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': end - start + 1 });
+      if (req.method === 'HEAD') { res.end(); return; }
+      fs.createReadStream(file, { start, end }).pipe(res);
+      return;
+    }
+    res.writeHead(200, { ...headers, 'content-length': size });
+    if (req.method === 'HEAD') { res.end(); return; }
+    fs.createReadStream(file).pipe(res);
+  });
+  return new Promise((r) => srv.listen(8099, '127.0.0.1', () => r(srv)));
+}
+
 // ---------------------------------------------------------------- mock provider
 let server = null;
 let mockPort = 0;
@@ -48,7 +88,28 @@ let seed = null;
 let prompt = 'ping';
 let expectReply = null; // null = literal MOCK_TEXT in DOM
 
-if (LIVE_BASE) {
+if (MODE === 'local') {
+  const ggufPath = path.resolve(LOCAL_GGUF);
+  if (!fs.existsSync(ggufPath)) {
+    console.error(`LOCAL_GGUF not found: ${ggufPath}`);
+    process.exit(1);
+  }
+  server = await startStaticServer(path.dirname(ggufPath));
+  const url = `http://127.0.0.1:8099/${path.basename(ggufPath)}`;
+  prompt = 'Reply with exactly one word: PONG';
+  expectReply = /pong/i;
+  seed = {
+    providers: [],
+    activeProviderId: 'local',
+    lastUsedModel: {},
+    targetTabIds: [],
+    dangerMode: false,
+    maxSteps: 50,
+    theme: 'system',
+    localModel: { enabled: true, url },
+  };
+  console.log(`Local mode: serving ${ggufPath} at ${url}`);
+} else if (LIVE_BASE) {
   // Live mode: point the panel at a real OpenAI-compatible server.
   const modelsRes = await fetch(`${LIVE_BASE}/models`).catch(() => null);
   const modelsJson = modelsRes?.ok ? await modelsRes.json() : null;
@@ -173,23 +234,70 @@ try {
   const composer = 'textarea[placeholder="Message…"]';
   await page.waitForSelector(composer, { timeout: 10000 });
 
-  // A keyless openai-compat provider must be usable AND say so in the UI.
-  let unauthNote = true;
-  try {
-    await page.waitForFunction(
-      () => document.body.innerText.includes('unauthenticated'),
-      { timeout: 10000 },
-    );
-  } catch {
-    unauthNote = false;
+  if (MODE !== 'local') {
+    // A keyless openai-compat provider must be usable AND say so in the UI.
+    let unauthNote = true;
+    try {
+      await page.waitForFunction(
+        () => document.body.innerText.includes('unauthenticated'),
+        { timeout: 10000 },
+      );
+    } catch {
+      unauthNote = false;
+    }
+    check('side panel states the keyless provider runs unauthenticated', unauthNote);
   }
-  check('side panel states the keyless provider runs unauthenticated', unauthNote);
+
+  if (MODE === 'local') {
+    // The wasm runtime is opt-in packaging: fail loudly (not mysteriously)
+    // if the build under test lacks it.
+    const wasmPresent = await page.evaluate(async () => {
+      try {
+        const r = await fetch(chrome.runtime.getURL('wasm/wllama.wasm'), { method: 'HEAD' });
+        return r.ok;
+      } catch {
+        return false;
+      }
+    });
+    check(
+      'build includes the in-browser wasm runtime',
+      wasmPresent,
+      wasmPresent ? '' : 'run `pnpm build:local-model` before LOCAL e2e',
+    );
+    if (!wasmPresent) {
+      await browser.close();
+      server?.close();
+      process.exit(1);
+    }
+    // Kick off the wasm load from the panel, then wait for the model to be
+    // selectable (download + wasm init on CPU can take minutes).
+    const clicked = await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Download & load'),
+      );
+      if (!btn) return false;
+      btn.click();
+      return true;
+    });
+    check('side panel exposes Download & load for the in-browser model', clicked);
+    let ready = true;
+    try {
+      await page.waitForFunction(
+        () => document.body.innerText.includes('gguf-local'),
+        { timeout: 600000 },
+      );
+    } catch {
+      ready = false;
+    }
+    check('in-browser model loads (download + wasm init)', ready,
+      ready ? '' : 'model never became selectable within 600s');
+  }
   await page.click(composer);
   await page.type(composer, prompt);
   await page.keyboard.press('Enter');
 
   // The streamed reply must reach the DOM.
-  const timeout = LIVE_BASE ? 120000 : 20000;
+  const timeout = MODE === 'local' ? 420000 : LIVE_BASE ? 120000 : 20000;
   let streamed = true;
   try {
     if (expectReply) {
@@ -209,7 +317,11 @@ try {
     streamed = false;
   }
   check(
-    LIVE_BASE ? 'side panel streams a reply from the live model' : 'side panel streams a mock assistant reply',
+    MODE === 'local'
+      ? 'in-browser model streams a reply'
+      : LIVE_BASE
+        ? 'side panel streams a reply from the live model'
+        : 'side panel streams a mock assistant reply',
     streamed,
     streamed ? '' : `no reply appeared in the DOM within ${timeout}ms`,
   );
@@ -224,20 +336,27 @@ try {
   await options.goto(`chrome-extension://${extId}/options.html`);
   // The provider name lives in an input value, not in body text; assert on
   // the rendered row type + the seeded base URL in the inputs.
-  const urlPart = new URL(seed.providers[0].baseUrl).host;
   let optionsOk = false;
   try {
-    await options.waitForFunction(
-      (urlPart) => {
-        const text = document.body.innerText;
-        const hasUrl = Array.from(document.querySelectorAll('input')).some((i) =>
-          i.value.includes(urlPart),
-        );
-        return text.includes('openai-compat') && hasUrl;
-      },
-      { timeout: 10000 },
-      urlPart,
-    );
+    if (MODE === 'local') {
+      await options.waitForFunction(
+        () => document.body.innerText.includes('In-browser model (experimental)'),
+        { timeout: 10000 },
+      );
+    } else {
+      const urlPart = new URL(seed.providers[0].baseUrl).host;
+      await options.waitForFunction(
+        (urlPart) => {
+          const text = document.body.innerText;
+          const hasUrl = Array.from(document.querySelectorAll('input')).some((i) =>
+            i.value.includes(urlPart),
+          );
+          return text.includes('openai-compat') && hasUrl;
+        },
+        { timeout: 10000 },
+        urlPart,
+      );
+    }
     optionsOk = true;
   } catch {
     optionsOk = false;

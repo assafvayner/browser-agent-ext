@@ -99,3 +99,28 @@ implementations (gate entries kept for the future tools).
   until then the client uses only current, verified behavior (plain
   `verification_uri` + clipboard copy). A short-lived commit that pre-read the
   optional field was reverted (f41c850 reverts 836394c).
+
+## Round 5 (in-browser inference, M6)
+
+- **D19 | Local runtime | `@wllama/wllama` (llama.cpp → WebAssembly), not WebLLM.**
+  wllama loads GGUF files directly from any URL (HF resolve links, local
+  servers), speaks the OpenAI dialect including streamed `tool_calls` deltas,
+  and caches multi-GB downloads in browser storage — so the agent loop gets
+  tool-calling parity with remote providers through the same `ChatEvent`
+  contract. WebLLM would require MLC-converted weights, which the maintainer's
+  test model (unsloth Qwen3-4B GGUF) is not.
+- **Opt-in packaging (D19b).** The wasm runtime (9.7 MB) is excluded from
+  default builds to keep artifacts small (404 KB vs 11 MB); `pnpm
+  build:local-model` produces the wasm-carrying build (copy → build → clean,
+  so `public/` never keeps the binary between builds). The wllama JS is a lazy
+  `import()` chunk. Runtime probes for the wasm before loading and fails with
+  "not included in this build" instead of a module error. Feature is off by
+  default (`localModel.enabled: false`); a multi-GB download is never a
+  silent choice.
+- **Where it runs:** the side panel page (same page as the agent loop), not
+  the service worker — MV3 SWs die after ~30 s idle and a multi-GB wasm heap
+  there is a bad idea. Closing the panel unloads the model; documented.
+- **CPU wasm first.** Extension pages cannot be cross-origin isolated, so no
+  pthreads; WebGPU acceleration deferred to a later round.
+- Test model for this milestone: `unsloth/Qwen3-4B-Instruct-2507-GGUF`
+  (Q4_K_M, ~2.5 GB), per maintainer.

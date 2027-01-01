@@ -11,6 +11,12 @@ export default defineConfig({
     // unlimitedStorage: the webfetch doc store can exceed the default 10MB
     // quota (eviction bounds it, but large docs are legitimate).
     permissions: ['sidePanel', 'storage', 'unlimitedStorage', 'tabs'],
+    // MV3's default CSP forbids WebAssembly.compile (needs 'wasm-unsafe-eval',
+    // not full 'unsafe-eval'). Required for the opt-in in-browser model
+    // runtime (D19); inert when the feature is unused.
+    content_security_policy: {
+      extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
+    },
     // DESIGN §7: keyboard shortcut to toggle the panel. suggested_key is just
     // a suggestion — the effective key is whatever the user sets at
     // chrome://extensions/shortcuts.

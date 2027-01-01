@@ -279,6 +279,48 @@ async function clearAllData() {
     </section>
 
     <section class="card">
+      <div class="card-head"><h2>In-browser model (experimental)</h2></div>
+      <p class="muted small">
+        Run a GGUF model with llama.cpp compiled to WebAssembly, inside the
+        side panel — no backend, no API, no data leaving your machine.
+      </p>
+      <label class="inline">
+        <span>Enable in-browser inference</span>
+        <input
+          type="checkbox"
+          checked={settings.localModel.enabled}
+          onchange={(e) => {
+            settings.localModel.enabled = (e.currentTarget as HTMLInputElement).checked;
+            persist();
+          }}
+        />
+      </label>
+      <label>
+        <span>GGUF model URL (direct file download)</span>
+        <input
+          type="text"
+          value={settings.localModel.url}
+          onchange={(e) => {
+            settings.localModel.url = (e.currentTarget as HTMLInputElement).value;
+            persist();
+          }}
+          spellcheck="false"
+        />
+      </label>
+      <p class="muted small">
+        The download happens when you pick the “In-browser model” provider in
+        the side panel and press “Download &amp; load” (~2.5 GB for the default
+        Qwen3-4B Q4_K_M; cached by the browser afterwards). Closing the side
+        panel unloads the model from memory.
+      </p>
+      <p class="muted small">
+        Experimental packaging: the wasm runtime is excluded from default
+        builds. If loading reports “not included in this build”, rebuild with
+        <code>pnpm build:local-model</code>.
+      </p>
+    </section>
+
+    <section class="card">
       <div class="card-head"><h2>Appearance</h2></div>
       <label class="inline">
         <span>Theme</span>

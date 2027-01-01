@@ -1,4 +1,9 @@
-import { DEFAULT_SETTINGS, type AppSettings, type ProviderConfig } from '@/shared/types';
+import {
+  DEFAULT_SETTINGS,
+  type AppSettings,
+  type LocalModelSettings,
+  type ProviderConfig,
+} from '@/shared/types';
 import { isTheme } from './theme';
 
 const SETTINGS_KEY = 'settings';
@@ -60,6 +65,17 @@ export async function loadSettings(): Promise<AppSettings> {
     dangerMode: raw.dangerMode === true,
     maxSteps: typeof raw.maxSteps === 'number' && raw.maxSteps > 0 ? raw.maxSteps : 50,
     theme: isTheme(raw.theme) ? raw.theme : 'system',
+    localModel: sanitizeLocalModel(raw.localModel),
+  };
+}
+
+function sanitizeLocalModel(value: unknown): LocalModelSettings {
+  const def = DEFAULT_SETTINGS.localModel;
+  if (!isPlainObject(value)) return { ...def };
+  const raw = value as Record<string, unknown>;
+  return {
+    enabled: raw.enabled === true,
+    url: typeof raw.url === 'string' && raw.url.length > 0 ? raw.url : def.url,
   };
 }
 

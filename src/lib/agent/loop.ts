@@ -5,6 +5,7 @@
 import type { ChatMessage, ProviderConfig, ToolCall } from '@/shared/types';
 import type { BgToPanel } from '@/shared/protocol';
 import { chatStream } from '../providers';
+import { LOCAL_PROVIDER_ID, localChatStream } from '../local-model';
 
 export const BASE_SYSTEM_PROMPT = `You are Browser Agent Ext, an assistant controlling the user's Chrome browser on their behalf.
 
@@ -71,6 +72,10 @@ export async function runAgent(opts: AgentRunOptions): Promise<string> {
 
   let finalText = '';
 
+  // In-browser models (D19) stream from the wasm runtime instead of HTTP;
+  // same ChatEvent contract, so the rest of the loop is identical.
+  const streamFn = provider.id === LOCAL_PROVIDER_ID ? localChatStream : chatStream;
+
   for (let step = 1; step <= maxSteps; step++) {
     if (signal.aborted) {
       onEvent({ type: 'done', reason: 'stopped' });
@@ -83,7 +88,7 @@ export async function runAgent(opts: AgentRunOptions): Promise<string> {
     let finishReason: string | undefined;
     let streamError: string | undefined;
 
-    for await (const ev of chatStream({
+    for await (const ev of streamFn({
       provider,
       model,
       messages,
@@ -160,7 +165,7 @@ export async function runAgent(opts: AgentRunOptions): Promise<string> {
     // Last allowed step: give the model one final tool-less turn so the tool
     // results above actually reach it (otherwise they're computed and dropped).
     if (step === maxSteps) {
-      for await (const ev of chatStream({ provider, model, messages, signal })) {
+      for await (const ev of streamFn({ provider, model, messages, signal })) {
         if (ev.type === 'delta') {
           textDelta = '';
           textDelta += ev.text;

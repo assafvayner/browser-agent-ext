@@ -31,7 +31,10 @@ agent overlay (cursor ghost, click ripples, element highlight, active badge).
      HF token (fine-grained or classic).
    - **OpenRouter**: paste your API key.
    - **Custom**: add any OpenAI-compatible endpoint (e.g. Ollama at
-     `http://localhost:11434/v1`). Type the URL explicitly.
+     `http://localhost:11434/v1`). Type the URL explicitly. The API key is
+     optional for custom endpoints — local servers (llama.cpp, Ollama, vLLM)
+     usually run without auth, and the UI states clearly when a provider is
+     running unauthenticated. HF router and OpenRouter still require a key.
 4. Pin the extension and click its toolbar icon to open the **side panel**.
    Keyboard: **Alt+Shift+A** toggles the side panel (suggested default; set or
    change it at `chrome://extensions/shortcuts`). Closing via the shortcut
@@ -66,8 +69,24 @@ paged/searched instead of flooding context), target-tab scoping, denylist, confi
 danger-skip mode, in-page overlay, OAuth device-code sign-in.
 
 **Next (M3+)**: vision models (screenshot + set-of-mark), MCP servers (HF's hosted
-MCP first), permission rule engine + audit log, prompt-injection hardening,
-in-browser/local models, Firefox.
+MCP first), permission rule engine + audit log, prompt-injection hardening, Firefox.
+
+## In-browser model (experimental, M6)
+
+A GGUF model can run **inside the side panel** via llama.cpp compiled to
+WebAssembly ([@wllama/wllama](https://github.com/ngxson/wllama)) — no backend,
+no API, nothing leaves the machine. Off by default.
+
+- Enable + set the GGUF URL in settings; the side panel then offers an
+  "In-browser model" provider with a **Download & load** button (progress
+  shown; ~2.5 GB for the default Qwen3-4B Q4_K_M, cached by the browser).
+- The wasm runtime is opt-in packaging: default builds stay small (≈400 KB).
+  To bundle it: `pnpm build:local-model`. Default-build error messages say so.
+- Runs on CPU wasm (single-thread: extension pages can't be cross-origin
+  isolated); WebGPU acceleration is future work. Closing the panel unloads
+  the model.
+- e2e: `LOCAL_GGUF=/path/to/model.gguf pnpm test:e2e` (needs a
+  `build:local-model` build).
 
 ## Development
 

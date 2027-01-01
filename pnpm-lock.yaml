@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@wllama/wllama':
+        specifier: ^4.1.0
+        version: 4.1.0
       markdown-it:
         specifier: ^14.4.1
         version: 14.4.1
@@ -582,6 +585,9 @@ packages:
 
   '@webext-core/match-patterns@2.0.1':
     resolution: {integrity: sha512-DOOy3t2zh66zjwF0Vuz2M5VI/LajDXT4wBGLhS4XisXQeGaF9rZh32dj3sp3bHYFNIBOX3f/19INz0k1zhKrFQ==}
+
+  '@wllama/wllama@4.1.0':
+    resolution: {integrity: sha512-xth8DsL5/pxqZXf48TiY7Y+kRz/mmpxe8DMwuxeid8Mbzj5NoymuLVk4NpAlHxg2R8eD3bcFJv/IIVqGlF8HxQ==}
 
   '@wxt-dev/browser@0.3.10':
     resolution: {integrity: sha512-/FAqC1IlelJ7O4hLp0rMh+Kvv68y+7Zya3VckWdAGV2f2N4p+uPWlQW4Gmi4T6JYV5Ue/Yz6tE00zWqXuf7MSQ==}
@@ -1853,6 +1859,8 @@ snapshots:
   '@webext-core/isolated-element@3.0.1': {}
 
   '@webext-core/match-patterns@2.0.1': {}
+
+  '@wllama/wllama@4.1.0': {}
 
   '@wxt-dev/browser@0.3.10':
     dependencies:

@@ -37,6 +37,15 @@ export interface AppSettings {
   maxSteps: number;
   /** UI theme: follow OS or force light/dark. */
   theme: 'system' | 'light' | 'dark';
+  /** In-browser inference via @wllama/wllama (M6/D19): GGUF runs in the side panel. */
+  localModel: LocalModelSettings;
+}
+
+export interface LocalModelSettings {
+  /** Off by default: downloading a multi-GB model is never a silent choice. */
+  enabled: boolean;
+  /** Direct GGUF URL (HF resolve link, local server, anything fetchable). */
+  url: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -61,6 +70,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   dangerMode: false,
   maxSteps: 50,
   theme: 'system',
+  localModel: {
+    enabled: false,
+    url: 'https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf',
+  },
 };
 
 /** A tool call as streamed/returned by an OpenAI-compatible model. */

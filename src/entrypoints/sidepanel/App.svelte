@@ -6,6 +6,16 @@ import { loadSettings, providerRequiresCredential, saveSettings } from '@/lib/se
 import { listModels, pickDefaultModel } from '@/lib/providers';
 import { renderMarkdown } from '@/lib/markdown';
 import { runAgent, type RunEvent } from '@/lib/agent/loop';
+import {
+  LOCAL_MODEL_ID,
+  LOCAL_PROVIDER_CONFIG,
+  LOCAL_PROVIDER_ID,
+  getLocalModelState,
+  isLocalReady,
+  loadLocalModel,
+  onLocalModelState,
+  type LocalModelState,
+} from '@/lib/local-model';
 
 type UiItem =
   | { kind: 'user'; text: string }
@@ -37,6 +47,23 @@ let bootError = $state('');
 let modelsGen = 0;
 /** Context notes (e.g. fresh grants) injected into the next run (feedback #6). */
 let contextNotes = $state<string[]>([]);
+let localState = $state<LocalModelState>(getLocalModelState());
+
+function fmtMb(bytes: number): string {
+  return (bytes / 1024 / 1024).toFixed(0);
+}
+
+function localLoadPct(s: LocalModelState): number {
+  if (s.phase !== 'downloading' || s.total <= 0) return 0;
+  return Math.min(100, Math.round((s.loaded / s.total) * 100));
+}
+
+function clickLoadLocal(): void {
+  if (!settings) return;
+  void loadLocalModel(settings.localModel.url).catch(() => {
+    /* state carries the error message for the UI */
+  });
+}
 
 onMount(async () => {
   try {
@@ -46,6 +73,16 @@ onMount(async () => {
     bootError = String((err as Error)?.message ?? err);
   }
 });
+
+// Keep the load-progress UI live (download %, phase changes).
+onMount(() =>
+  onLocalModelState((s) => {
+    localState = s;
+    if (s.phase === 'ready' && settings?.activeProviderId === LOCAL_PROVIDER_ID) {
+      void refreshModels();
+    }
+  }),
+);
 
 async function boot() {
   settings = await loadSettings();
@@ -98,7 +135,8 @@ async function onSettingsChanged() {
     // actually changed — and never mid-run, to avoid disturbing an active run.
     const prevProv = prev?.providers.find((p) => p.id === prev.activeProviderId);
     const nextProv = settings.providers.find((p) => p.id === settings.activeProviderId);
-    const credChanged = Boolean(hasCredential(prevProv)) !== Boolean(hasCredential(nextProv));
+    const credChanged =
+      Boolean(prevProv && hasCredential(prevProv)) !== Boolean(nextProv && hasCredential(nextProv));
     const providerChanged = prev?.activeProviderId !== settings.activeProviderId;
     if (!running && (credChanged || providerChanged || models.length === 0)) {
       await refreshModels();
@@ -116,15 +154,17 @@ function hasCredential(p: ProviderConfig): boolean {
 /** Active provider runs unauthenticated (keyless local server, on purpose). */
 function unauthActive(): boolean {
   const p = activeProvider();
-  return Boolean(p) && !hasCredential(p!) && !providerRequiresCredential(p!);
+  if (!p || p.id === LOCAL_PROVIDER_ID) return false;
+  return !hasCredential(p) && !providerRequiresCredential(p);
 }
 
 function providerLabelSuffix(p: ProviderConfig): string {
-  if (hasCredential(p)) return '';
+  if (p.id === LOCAL_PROVIDER_ID || hasCredential(p)) return '';
   return providerRequiresCredential(p) ? ' (no key)' : ' (no auth)';
 }
 
 function activeProvider(): ProviderConfig | undefined {
+  if (settings?.activeProviderId === LOCAL_PROVIDER_ID) return LOCAL_PROVIDER_CONFIG;
   return settings?.providers.find((p) => p.id === settings.activeProviderId);
 }
 
@@ -176,6 +216,15 @@ async function saveQuietly() {
 async function refreshModels() {
   const provider = activeProvider();
   if (!provider || !settings) return;
+  // In-browser model: no catalog to fetch; the "model" exists once the GGUF
+  // is loaded into wasm.
+  if (provider.id === LOCAL_PROVIDER_ID) {
+    models = isLocalReady() ? [{ id: LOCAL_MODEL_ID }] : [];
+    selectedModel = isLocalReady() ? LOCAL_MODEL_ID : '';
+    modelError = '';
+    modelsLoading = false;
+    return;
+  }
   const gen = ++modelsGen; // L2 fix: discard stale responses when switching providers fast
   models = [];
   modelError = '';
@@ -380,6 +429,9 @@ function argsPreview(argsText: string): string {
       {#each settings?.providers ?? [] as p (p.id)}
         <option value={p.id}>{p.name}{providerLabelSuffix(p)}</option>
       {/each}
+      {#if settings?.localModel.enabled}
+        <option value={LOCAL_PROVIDER_ID}>🖥 {LOCAL_PROVIDER_CONFIG.name}</option>
+      {/if}
     </select>
     <select onchange={onModelChange} value={selectedModel} disabled={modelsLoading || models.length === 0}>
       {#if modelsLoading}
@@ -422,6 +474,28 @@ function argsPreview(argsText: string): string {
         No key set — requests are sent unauthenticated, which is fine for local
         servers (llama.cpp, Ollama, vLLM).
       </p>
+    </div>
+  {/if}
+
+  {#if settings?.localModel.enabled && settings.activeProviderId === LOCAL_PROVIDER_ID && localState.phase !== 'ready'}
+    <div class="setupbar">
+      {#if localState.phase === 'downloading'}
+        <p class="small">
+          Downloading model… {localLoadPct(localState)}%
+          ({fmtMb(localState.loaded)} / {fmtMb(localState.total)} MB)
+        </p>
+      {:else if localState.phase === 'loading'}
+        <p class="small">Initializing WebAssembly runtime…</p>
+      {:else if localState.phase === 'error'}
+        <p class="error small">Model load failed: {localState.message}</p>
+        <button onclick={clickLoadLocal}>Retry</button>
+      {:else}
+        <p class="muted small">
+          In-browser model not loaded. The GGUF downloads once (~2.5 GB for
+          the default), is cached by the browser, then runs in this panel.
+        </p>
+        <button onclick={clickLoadLocal}>Download &amp; load</button>
+      {/if}
     </div>
   {/if}
 
