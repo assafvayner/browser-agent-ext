@@ -20,9 +20,10 @@ export async function* parseSse(response: Response): AsyncGenerator<string> {
     }
   }
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
     buffer += decoder.decode(value, { stream: true });
 
     let nl: number;
@@ -42,6 +43,11 @@ export async function* parseSse(response: Response): AsyncGenerator<string> {
       }
       // Other fields (event:, id:, retry:) are not needed for OpenAI-compatible streams.
     }
+    }
+  } finally {
+    // Round-7 hunt F6: release the connection on early exit ([DONE] break /
+    // consumer abort), not only on natural completion.
+    await reader.cancel().catch(() => {});
   }
 
   // Flush a trailing event that lacked a final blank line.

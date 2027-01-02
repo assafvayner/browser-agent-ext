@@ -193,7 +193,6 @@ function hasCredential(p: ProviderConfig): boolean {
     if (!expired) return true;
   }
   return Boolean(p.apiKey);
-  return Boolean(p.apiKey || p.oauth?.accessToken);
 }
 
 /** Active provider runs unauthenticated (keyless local server, on purpose). */
@@ -218,7 +217,14 @@ async function refreshTargetTab() {
     targetTab = null;
     return;
   }
-  const res = (await chrome.runtime.sendMessage({ type: 'tabs:list' })) as BgToPanel;
+  let res: BgToPanel;
+  try {
+    res = (await chrome.runtime.sendMessage({ type: 'tabs:list' })) as BgToPanel;
+  } catch {
+    // Round-7 hunt (ui F5): an unguarded rejection here goes unhandled and
+    // leaves the chip stale; keep the previous chip instead.
+    return;
+  }
   if (res.type === 'tabs:list') {
     const ids = settings.targetTabIds;
     const tab = res.tabs.find((t) => t.id === ids[ids.length - 1]) ?? null;
@@ -228,7 +234,14 @@ async function refreshTargetTab() {
 
 async function designateCurrentTab() {
   if (!settings) return;
-  const res = (await chrome.runtime.sendMessage({ type: 'tabs:getActive' })) as BgToPanel;
+  let res: BgToPanel;
+  try {
+    res = (await chrome.runtime.sendMessage({ type: 'tabs:getActive' })) as BgToPanel;
+  } catch (err) {
+    // Round-7 hunt (ui F5): surface rather than reject unhandled.
+    console.warn('[browser-agent-ext] designate current tab failed:', err);
+    return;
+  }
   if (res.type !== 'tabs:active' || !res.tab) return;
   // M6 fix: disengage the overlay on the previous target so stale badges
   // don't linger on pages the agent no longer controls.
@@ -306,10 +319,19 @@ function onProviderChange(e: Event) {
   void refreshModels();
 }
 
-function onModelChange() {
-  if (!settings || !selectedModel) return;
-  settings.lastUsedModel[settings.activeProviderId!] = selectedModel;
-  saveQuietly();
+function onModelChange(e: Event) {
+  // Round-7 hunt (ui F1): same one-way-select trap as the provider picker —
+  // read the event, write state, and persist the last-used memory with the
+  // NEW value (the old handler persisted the stale one).
+  if (!settings) return;
+  const v = (e.currentTarget as HTMLSelectElement).value;
+  if (!v || v === selectedModel) return;
+  selectedModel = v;
+  const prov = settings.activeProviderId;
+  if (prov) {
+    settings.lastUsedModel[prov] = v;
+    void saveQuietly();
+  }
 }
 
 async function send() {
@@ -335,19 +357,30 @@ async function send() {
       `model=${selectedModel} stream=${isLocal ? 'localChatStream (in-browser)' : `chatStream -> ${provider.baseUrl}`}`,
   );
   running = true;
+  abort = new AbortController();
   // Round-6 user report: "current tab" meant the tab the user is LOOKING at,
   // while page tools target the DESIGNATED tab. Announce the live active tab
   // on every turn so the agent resolves references correctly.
-  const activeRes = (await chrome.runtime.sendMessage({ type: 'tabs:getActive' })) as BgToPanel;
-  if (activeRes.type === 'tabs:active' && activeRes.tab) {
-    contextNotes = [
-      ...contextNotes,
-      `User is currently viewing tab ${activeRes.tab.id} (${activeRes.tab.title || activeRes.tab.url}). ` +
-        `"Current tab"/"this page" refers to that tab. ` +
-        `Agent-controlled page tools target tab ${targetTab ? targetTab.id : '(none designated)'}.`,
-    ];
+  // Round-7 hunt (runtime F2 / ui F2): this await used to sit outside any
+  // try, so a port-close rejection left running=true with abort=null forever
+  // (Stop couldn't clear running; the panel was dead until reopened).
+  try {
+    const activeRes = (await chrome.runtime.sendMessage({ type: 'tabs:getActive' })) as BgToPanel;
+    if (activeRes.type === 'tabs:active' && activeRes.tab) {
+      contextNotes = [
+        ...contextNotes,
+        `User is currently viewing tab ${activeRes.tab.id} (${activeRes.tab.title || activeRes.tab.url}). ` +
+          `"Current tab"/"this page" refers to that tab. ` +
+          `Agent-controlled page tools target tab ${targetTab ? targetTab.id : '(none designated)'}.`,
+      ];
+    }
+  } catch (err) {
+    running = false;
+    abort = null;
+    items = items.map((it) => (it.kind === 'assistant' ? { ...it, streaming: false } : it));
+    items = [...items, { kind: 'error', message: `Run setup failed: ${(err as Error).message}` }];
+    return;
   }
-  abort = new AbortController();
   // Badge truthfulness: enable Stop + say "working" while the run lives.
   if (targetTab) {
     void chrome.runtime
@@ -366,6 +399,7 @@ async function send() {
   ];
   contextNotes = [];
   let assistantText = '';
+  let failed = false;
 
   try {
     assistantText = await runAgent({
@@ -399,15 +433,26 @@ async function send() {
       onEvent: (ev: RunEvent) => applyEvent(ev),
     });
   } catch (err) {
+    failed = true;
     items = [...items, { kind: 'error', message: (err as Error).message }];
   } finally {
     // Finalize any streaming assistant bubble.
     items = items.map((it) => (it.kind === 'assistant' ? { ...it, streaming: false } : it));
-    history = [
-      ...history,
-      { role: 'user', content: text },
-      { role: 'assistant', content: assistantText || '(no text response)' },
-    ];
+    // Round-7 hunt (ui F3): a failed run must not leave tool cards spinning
+    // forever, and must not fabricate an assistant reply in persisted
+    // history (it would become ground truth for every later turn).
+    items = items.map((it) =>
+      it.kind === 'tool' && (it.status === 'running' || it.status === 'confirm')
+        ? { ...it, status: 'error' as const, result: it.result ?? 'run ended before this action resolved' }
+        : it,
+    );
+    if (!failed) {
+      history = [
+        ...history,
+        { role: 'user', content: text },
+        { role: 'assistant', content: assistantText || '(no text response)' },
+      ];
+    }
     running = false;
     abort = null;
     confirmResolver = null;
@@ -612,7 +657,11 @@ function argsPreview(argsText: string): string {
           <span class="chip" title="No WebGPU in this browser (or disabled in settings); running on CPU wasm">CPU</span>
         {/if}
       </p>
-      <button onclick={clickUnloadLocal} title="Free the wasm heap; the model reloads on next use">
+      <button
+        onclick={clickUnloadLocal}
+        disabled={running}
+        title={running ? 'Stop the run before unloading' : 'Free the wasm heap; the model reloads on next use'}
+      >
         Unload model
       </button>
     </div>

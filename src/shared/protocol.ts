@@ -71,7 +71,7 @@ export interface PageElement {
 
 export type PageAction =
   | { kind: 'click'; ref: number }
-  | { kind: 'type'; ref: number; text: string; submit?: boolean }
+  | { kind: 'type'; ref: number; text: string; submit?: boolean; replace?: boolean }
   | { kind: 'select'; ref: number; value: string }
   | { kind: 'press_key'; key: string; ref?: number }
   | { kind: 'scroll'; direction: 'up' | 'down'; amount?: number; ref?: number }

@@ -4,7 +4,7 @@ import type { AppSettings, ProviderConfig } from '@/shared/types';
 import { loadSettings, saveSettings } from '@/lib/settings';
 import { HF_OAUTH_CLIENT_ID, runDeviceFlow } from '@/lib/auth/hf-oauth';
 import { applyTheme } from '@/lib/theme';
-import { localRuntimeAvailable } from '@/lib/local-model';
+import { clearLocalModelCache, localRuntimeAvailable } from '@/lib/local-model';
 
 let settings = $state<AppSettings | null>(null);
 let loadError = $state('');
@@ -66,6 +66,11 @@ function addCustomProvider() {
 function removeProvider(id: string) {
   if (!settings) return;
   settings.providers = settings.providers.filter((p) => p.id !== id);
+  // Round-7 hunt (ui F4 / data F3): removing the ACTIVE provider left a
+  // dangling id — blank selector, send disabled, no recovery path.
+  if (settings.activeProviderId === id) {
+    settings.activeProviderId = settings.providers[0]?.id;
+  }
   persist();
 }
 
@@ -153,7 +158,14 @@ function confirmDanger() {
 }
 
 async function clearAllData() {
-  if (!confirm('Clear ALL local data (conversations, settings, cached fetches)? This cannot be undone.')) return;
+  if (!confirm('Clear ALL local data (conversations, settings, cached fetches, cached model files)? This cannot be undone.')) return;
+  // Round-7 hunt (data F5): the wllama GGUF cache lives in OPFS, outside
+  // chrome.storage.local — reclaim it or "clear all" is a lie.
+  try {
+    await clearLocalModelCache();
+  } catch {
+    /* cache backend unavailable; nothing to reclaim */
+  }
   await chrome.storage.local.clear();
   location.reload();
 }

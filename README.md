@@ -88,6 +88,8 @@ no API, nothing leaves the machine. Off by default.
   the model.
 - e2e: `LOCAL_GGUF=/path/to/model.gguf pnpm test:e2e` (needs a
   `build:local-model` build).
+- `pnpm dev` (watch mode) does **not** bundle the wasm runtime; use
+  `pnpm build:local-model` when developing against the in-browser model.
 
 ## Development
 

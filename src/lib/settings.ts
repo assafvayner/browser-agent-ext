@@ -5,6 +5,7 @@ import {
   type ProviderConfig,
 } from '@/shared/types';
 import { isTheme } from './theme';
+import { LOCAL_PROVIDER_ID } from './local-model';
 
 const SETTINGS_KEY = 'settings';
 
@@ -56,8 +57,15 @@ export async function loadSettings(): Promise<AppSettings> {
 
   return {
     providers,
+    // Round-7 hunt (data F3 / ui F4): an id that matches no provider (and
+    // isn't the virtual local one) leaves the panel with a blank selector
+    // and no recovery path; fall back to undefined so boot logic defaults.
     activeProviderId:
-      typeof raw.activeProviderId === 'string' ? raw.activeProviderId : undefined,
+      typeof raw.activeProviderId === 'string' &&
+      (raw.activeProviderId === LOCAL_PROVIDER_ID ||
+        providers.some((p) => p.id === raw.activeProviderId))
+        ? raw.activeProviderId
+        : undefined,
     lastUsedModel,
     targetTabIds,
     // Strict boolean: a corrupt truthy string must NOT silently enable danger

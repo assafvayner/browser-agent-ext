@@ -13,10 +13,13 @@
     "test": "vitest run",
     "postinstall": "wxt prepare",
     "test:e2e": "node scripts/e2e.mjs",
-    "build:local-model": "node scripts/stamp.mjs && node scripts/copy-wasm.mjs && wxt build && node scripts/copy-wasm.mjs --clean",
+    "build:local-model": "node scripts/stamp.mjs && node scripts/copy-wasm.mjs && (wxt build; rc=$?; node scripts/copy-wasm.mjs --clean; exit $rc)",
     "diag:options": "node scripts/diag-options.mjs",
     "prebuild": "node scripts/stamp.mjs",
-    "precompile": "node scripts/stamp.mjs"
+    "precompile": "node scripts/stamp.mjs",
+    "predev": "node scripts/stamp.mjs",
+    "prezip": "node scripts/stamp.mjs",
+    "prebuild:firefox": "node scripts/stamp.mjs"
   },
   "packageManager": "pnpm@10.30.1",
   "devDependencies": {

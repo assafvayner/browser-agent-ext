@@ -194,3 +194,61 @@ hardcoded default GGUF URL kept per D19 despite D18's no-hardcoded-models rule
   on `chrome.tabs.onActivated` (the chip never goes stale), and every user turn
   injects a context note naming the live active tab vs the designated tab, so
   the agent resolves "this page"/"current tab" correctly instead of guessing.
+
+## Round 8 (bug-hunt fan-out round 1 fixes)
+
+Five read-only hunters (runtime / browser / ui / packaging / data) over 8141d86.
+Substantiated findings fixed in one round:
+
+- **Stop/confirm race (runtime F1):** Stop during a gated tool's bg round-trip
+  used to leave a fresh Approve card that would execute the cancelled action;
+  the loop now checks `signal.aborted` before `requestConfirm`.
+- **Panel wedge (runtime F2/ui F2):** an unguarded `await` between
+  `running = true` and the run's `try` could leave the panel permanently
+  stuck (Stop couldn't clear `running`); the abort controller is now created
+  first and the pre-run section is guarded.
+- **Unloaded heap (runtime F3):** `unloadLocalModel` dropped the JS reference
+  but never called wllama's `exit()` — the multi-GB wasm heap leaked and a
+  reload could stack a second instance beside a live run. Now `exit()` is
+  called and the Unload button is disabled during a run.
+- **Stale history (runtime F4/ui F3):** errored turns no longer persist an
+  earlier step's narration (or a fabricated "(no text response)") as the
+  assistant answer; failed runs leave tool cards reconciled to `error`
+  instead of spinning forever.
+- **One-way selects (ui/data F1):** provider AND model pickers never wrote
+  state (Svelte 5 one-way `value` + handlers that ignored the event) — the
+  display lied about what ran; both now read the event and persist.
+  (Provider half landed in 63276f2 after the user's report; model half here.)
+- **Dangling provider id (ui F4/data F3):** `removeProvider` reassigns the
+  active id; `loadSettings` validates `activeProviderId` membership.
+- **Tab-less gate deadlock (browser F1):** the designated tab's URL was fed
+  to the denylist for every tool, deadlocking the agent when the tab sat on
+  a denied origin; URL resolution is scoped to `SCOPED_TOOLS`.
+- **webfetch maxChars (browser F2):** clamped to [1, 20000]; negatives no
+  longer slice from the end.
+- **fill semantics (browser F3):** `fill_and_submit` replaces the field value
+  (`replace: true` through the protocol) instead of appending to whatever the
+  site pre-filled.
+- **wait_for/press_key honesty (browser F5/F6):** criterion-less `wait_for`
+  fails fast instead of burning 30s; Enter now compensates for synthetic-event
+  default-action loss with `requestSubmit()` like the type path.
+- **SSE connection release (runtime F6):** `parseSse` cancels its reader in
+  `finally` so `[DONE]`/abort exits don't hold connections per step.
+- **Panel toggle windows (browser F7):** `verifyPanelOpen` reconciles over
+  all windows, not just the last-active tab's.
+- **Prune races (data F4):** concurrent `tabs.onRemoved` prunes are
+  serialized through a chain.
+- **Clear-all honesty (data F5):** "Clear ALL local data" now also clears the
+  wllama OPFS cache (dynamic `CacheManager` import), which chrome.storage
+  cannot reach.
+- **Packaging (packaging F2/F3):** `build:local-model` cleans the copied wasm
+  even when the middle build fails; stamp hooks added for dev/zip/firefox.
+- **D20 correction:** wllama 4.1.0 always spawns a same-origin module worker
+  (blob:) and an OPFS utility worker under `useCache`; both pass MV3 CSP and
+  the e2e exercises them, so the conclusion stands — but ">4 GB RPC shards"
+  remain unusable in extension pages (no cross-origin isolation). Guarded by
+  documentation, not code.
+
+Deferred (logged): settings-blob read-modify-write race across panel/options/
+background writers (data F2); overlay engage on agent-opened tabs (browser
+F4); concurrent `loadLocalModel` option mismatch (runtime F7).

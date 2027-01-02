@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadSettings, saveSettings, getCredential, providerRequiresCredential } from '@/lib/settings';
+import { LOCAL_PROVIDER_ID } from '@/lib/local-model';
 import { DEFAULT_SETTINGS, type AppSettings } from '@/shared/types';
 
 // Minimal chrome.storage.local stub.
@@ -62,6 +63,29 @@ describe('loadSettings: self-healing (corrupt storage must never throw)', () => 
     };
     const s = await loadSettings();
     expect(s.providers.map((p) => p.id)).toEqual(['ok']);
+  });
+
+  it('drops a dangling activeProviderId (round-7 data F3)', async () => {
+    store = { settings: { providers: DEFAULT_SETTINGS.providers, activeProviderId: 'ghost' } };
+    let s = await loadSettings();
+    expect(s.activeProviderId).toBeUndefined();
+
+    // The virtual local provider id is valid even though it is not in the
+    // providers list.
+    store = {
+      settings: { providers: DEFAULT_SETTINGS.providers, activeProviderId: LOCAL_PROVIDER_ID },
+    };
+    s = await loadSettings();
+    expect(s.activeProviderId).toBe(LOCAL_PROVIDER_ID);
+
+    store = {
+      settings: {
+        providers: DEFAULT_SETTINGS.providers,
+        activeProviderId: DEFAULT_SETTINGS.providers[0]!.id,
+      },
+    };
+    s = await loadSettings();
+    expect(s.activeProviderId).toBe(DEFAULT_SETTINGS.providers[0]!.id);
   });
 
   it('localModel sanitization is fail-closed on enabled and url (round-5 M3)', async () => {

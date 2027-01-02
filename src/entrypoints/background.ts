@@ -32,17 +32,11 @@ export default defineBackground(() => {
   // after a restart, so stale grants could otherwise hand the agent access
   // to an unrelated tab that inherits a recycled id).
   chrome.tabs.onRemoved.addListener((tabId) => {
-    void (async () => {
-      const owned = await loadAgentTabs();
-      if (owned.delete(tabId)) {
-        await chrome.storage.local.set({ [AGENT_TABS_KEY]: [...owned] });
-      }
-      const settings = await loadSettings();
-      if (settings.targetTabIds.includes(tabId)) {
-        settings.targetTabIds = settings.targetTabIds.filter((id) => id !== tabId);
-        await saveSettings(settings);
-      }
-    })();
+    // Round-7 hunt (data F4): closing a window fires N onRemoved events ~
+    // simultaneously; unserialized prune chains resurrect each other's ids.
+    pruneChain = pruneChain
+      .then(() => pruneRemovedTabs(tabId))
+      .catch(() => {});
   });
   chrome.runtime.onStartup.addListener(() => {
     void chrome.storage.local.remove(AGENT_TABS_KEY);
@@ -155,14 +149,30 @@ async function handleMessage(msg: PanelToBg): Promise<BgToPanel> {
  */
 let panelOpen = false;
 let lastActiveTab: { tabId: number; windowId: number } | null = null;
+// Serializes tab-prune read-modify-write chains (data F4).
+let pruneChain: Promise<unknown> = Promise.resolve();
+
+async function pruneRemovedTabs(tabId: number): Promise<void> {
+  const owned = await loadAgentTabs();
+  if (owned.delete(tabId)) {
+    await chrome.storage.local.set({ [AGENT_TABS_KEY]: [...owned] });
+  }
+  const settings = await loadSettings();
+  if (settings.targetTabIds.includes(tabId)) {
+    settings.targetTabIds = settings.targetTabIds.filter((id) => id !== tabId);
+    await saveSettings(settings);
+  }
+}
 
 /** Reconcile tracked state with the real context list (desync safety net). */
 function verifyPanelOpen(): void {
   const tab = lastActiveTab;
   if (!tab) return;
   setTimeout(() => {
+    // Round-7 hunt (browser F7): reconcile over ALL windows — scoping to
+    // lastActiveTab.windowId loses track of a panel open in another window.
     chrome.runtime
-      .getContexts({ contextTypes: ['SIDE_PANEL'], windowIds: [tab.windowId] })
+      .getContexts({ contextTypes: ['SIDE_PANEL'] })
       .then((ctxs) => {
         panelOpen = ctxs.length > 0;
       })
@@ -381,7 +391,15 @@ async function runTool(
         targetTabId,
         {
           type: 'action',
-          action: { kind: 'type', ref: Number(args.ref), text: String(args.text), submit: true },
+          action: {
+            kind: 'type',
+            ref: Number(args.ref),
+            text: String(args.text),
+            submit: true,
+            // Round-7 hunt (browser F3): "fill" means replace — appending to
+            // a pre-filled field produced old+new on submit.
+            replace: true,
+          },
         },
         name,
       );
@@ -531,6 +549,9 @@ async function readCapped(res: Response, cap: number): Promise<string> {
 
 async function webfetch(url: string, maxChars: number): Promise<RunResult> {
   if (!/^https?:\/\//i.test(url)) throw new Error('webfetch: only http(s) URLs');
+  // Round-7 hunt (browser F2): the model controls maxChars; an unbounded or
+  // negative value defeats the D15 context-window protection.
+  maxChars = Math.min(Math.max(1, Math.trunc(maxChars) || WEBFETCH_EXCERPT_DEFAULT), 20_000);
   const res = await fetch(url, {
     redirect: 'follow',
     headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BrowserAgentExt/0.1)' },

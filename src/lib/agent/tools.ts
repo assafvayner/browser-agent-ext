@@ -158,7 +158,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
     function: {
       name: 'wait_for',
       description:
-        'Wait until text appears on the page, a CSS selector matches, or navigation settles. Use after actions that trigger loads.',
+        'Wait until text appears on the page or a CSS selector matches. Use after actions that trigger loads.',
       parameters: {
         type: 'object',
         properties: {
@@ -204,7 +204,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         type: 'object',
         properties: {
           url: { type: 'string' },
-          maxChars: { type: 'integer', description: 'Excerpt size; default 4000' },
+          maxChars: { type: 'integer', description: 'Excerpt size; default 4000, max 20000' },
         },
         required: ['url'],
       },

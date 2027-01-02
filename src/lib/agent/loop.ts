@@ -108,7 +108,9 @@ export async function runAgent(opts: AgentRunOptions): Promise<string> {
 
     if (streamError) {
       onEvent({ type: 'error', message: streamError });
-      return finalText;
+      // Round-7 hunt F4: returning an earlier step's narration would persist
+      // it as this turn's answer. An errored turn has no answer.
+      return '';
     }
 
     // Echo the assistant turn (with any tool calls) into history.
@@ -136,6 +138,14 @@ export async function runAgent(opts: AgentRunOptions): Promise<string> {
 
       let res = await executeViaBg(call, opts.targetTabId());
       if (res.type === 'tool:result' && res.needsConfirm) {
+        // Round-7 hunt F1: Stop may have landed during the bg round-trip.
+        // Prompting now would let one Approve click execute an action the
+        // user already cancelled.
+        if (signal.aborted) {
+          onEvent({ type: 'denied', callId: call.id, name, reason: 'stopped' });
+          messages.push(toolMsg(call.id, name, 'Run stopped before this action was confirmed.'));
+          continue;
+        }
         onEvent({
           type: 'confirm_required',
           callId: call.id,
@@ -176,7 +186,9 @@ export async function runAgent(opts: AgentRunOptions): Promise<string> {
           return textDelta || finalText;
         } else if (ev.type === 'error') {
           onEvent({ type: 'error', message: ev.message });
-          return finalText;
+          // Round-7 hunt F4: keep whatever the final turn streamed before it
+          // died (the round-5 accumulation fix only covered the success path).
+          return textDelta || finalText;
         }
       }
     }

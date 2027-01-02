@@ -237,7 +237,7 @@ class PageAgent {
           const el = this.resolve(action.ref);
           this.cueForElement(el);
           await sleep(80);
-          typeInto(el, action.text);
+          typeInto(el, action.text, action.replace);
           if (action.submit) {
             this.cueRipple(el);
             keySequence(el, 'Enter');
@@ -266,6 +266,15 @@ class PageAgent {
         case 'press_key': {
           const el = action.ref !== undefined ? this.resolve(action.ref) : (document.activeElement ?? document.body);
           keySequence(el, action.key);
+          // Round-7 hunt (browser F6): synthetic key events carry no default
+          // action, so Enter never submits a form. Mirror the type path's
+          // requestSubmit() compensation.
+          if (action.key === 'Enter') {
+            const form = el instanceof Element ? el.closest('form') : null;
+            if (form && typeof (form as HTMLFormElement).requestSubmit === 'function') {
+              (form as HTMLFormElement).requestSubmit();
+            }
+          }
           return { ok: true, result: `pressed ${action.key}` };
         }
         case 'scroll': {
@@ -293,6 +302,11 @@ class PageAgent {
           return { ok: true, result: 'hovered' };
         }
         case 'wait_for': {
+          // Round-7 hunt (browser F5): no criterion = a guaranteed timeout
+          // with a misleading message; fail fast instead.
+          if (!action.text && !action.selector) {
+            return { ok: false, error: 'wait_for requires text or selector' };
+          }
           const timeout = Math.min(action.timeoutMs ?? 10_000, 30_000);
           const start = Date.now();
           while (Date.now() - start < timeout) {
@@ -357,7 +371,7 @@ function keySequence(el: Element, key: string) {
 }
 
 /** Set a value on an input in a way framework state holders (React etc.) notice. */
-function typeInto(el: Element, text: string) {
+function typeInto(el: Element, text: string, replace = false) {
   (el as HTMLElement).focus?.();
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
     const proto =
@@ -365,11 +379,14 @@ function typeInto(el: Element, text: string) {
         ? HTMLTextAreaElement.prototype
         : HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-    setter?.call(el, el.value + text);
+    // Round-7 hunt (browser F3): replace sets the value outright; the old
+    // append-only behavior turned "fill" into old+new on pre-filled fields.
+    setter?.call(el, replace ? text : el.value + text);
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   } else {
     // contenteditable & friends
+    if (replace) document.execCommand?.('selectAll', false);
     document.execCommand?.('insertText', false, text);
   }
 }

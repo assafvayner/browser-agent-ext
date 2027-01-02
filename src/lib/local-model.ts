@@ -149,10 +149,29 @@ export function loadLocalModel(url: string, opts: { webgpu?: boolean } = {}): Pr
   return loadPromise;
 }
 
-/** Drop the loaded model (frees the wasm heap). UI calls this on unload. */
+/**
+ * Drop the loaded model. UI calls this on unload (guarded against running
+ * runs by the caller). wllama's deterministic release is exit(): dropping the
+ * JS reference alone leaks the multi-GB wasm heap (and WebGPU buffers).
+ */
 export function unloadLocalModel(): void {
+  const w = wllama;
   wllama = null;
   setState({ phase: 'idle' });
+  void w?.exit().catch(() => {
+    /* instance already dead; nothing to free */
+  });
+}
+
+/**
+ * Reclaim the wllama GGUF cache (OPFS). 'Clear all local data' calls this:
+ * chrome.storage.local.clear() cannot reach it, so a 2.5 GB model would
+ * otherwise survive a full data wipe. Dynamic import keeps wllama out of
+ * bundles that never touch the in-browser runtime.
+ */
+export async function clearLocalModelCache(): Promise<void> {
+  const { CacheManager } = await import('@wllama/wllama');
+  await new CacheManager().clear();
 }
 
 interface WllamaToolDelta {
