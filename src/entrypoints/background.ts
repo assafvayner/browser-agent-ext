@@ -7,6 +7,7 @@
 import type { BgToPanel, PanelToBg, TabInfo, ContentRequest } from '@/shared/protocol';
 import { check, isDeniedUrl } from '@/lib/policy';
 import { loadSettings, saveSettings } from '@/lib/settings';
+import { BUILD_ID } from '@/lib/build-info';
 import type { AppSettings } from '@/shared/types';
 import {
   evictDocs,
@@ -54,8 +55,9 @@ export default defineBackground(() => {
 
   // Keyboard shortcut (manifest command 'toggle-sidepanel', suggested
   // Ctrl+Shift+E (Cmd on macOS); user-configurable at chrome://extensions/shortcuts).
+  // The listener itself is the gesture-preserving path — see toggleSidePanel.
   chrome.commands.onCommand.addListener((command) => {
-    if (command === 'toggle-sidepanel') void toggleSidePanel();
+    if (command === 'toggle-sidepanel') toggleSidePanel();
   });
 
   chrome.runtime.onMessage.addListener((msg: PanelToBg, _sender, sendResponse) => {
@@ -65,6 +67,27 @@ export default defineBackground(() => {
         sendResponse({ type: 'error', message: String((err as Error)?.message ?? err) } satisfies BgToPanel),
       );
     return true; // async
+  });
+
+  // Side-panel toggle state tracking (see toggleSidePanel): registrations
+  // live here, inside defineBackground, like every other listener.
+  chrome.tabs.onActivated.addListener((info) => {
+    lastActiveTab = { tabId: info.tabId, windowId: info.windowId };
+  });
+  void chrome.tabs
+    .query({ active: true, currentWindow: true })
+    .then(([tab]) => {
+      if (tab?.id !== undefined && tab.windowId !== undefined) {
+        lastActiveTab = { tabId: tab.id, windowId: tab.windowId };
+      }
+    })
+    .catch(() => {});
+  chrome.runtime.onConnect.addListener((port) => {
+    if (port.name !== 'sidepanel-liveness') return;
+    panelOpen = true;
+    port.onDisconnect.addListener(() => {
+      panelOpen = false;
+    });
   });
 });
 
@@ -110,40 +133,72 @@ async function handleMessage(msg: PanelToBg): Promise<BgToPanel> {
   }
 }
 
+/* ---------------- side panel toggle ---------------- */
+
 /**
- * Toggle the side panel for the active window.
+ * Toggle the side panel for the last-active tab.
  *
- * State source: runtime.getContexts filtered to SIDE_PANEL contexts in the
- * active window (Chrome 116+). Closing uses sidePanel.close (Chrome 141+);
- * opening uses sidePanel.open, which Chrome gates behind a user gesture —
- * an extension command provides one, but if an await ever invalidates it on
- * some Chrome version the catch below surfaces exactly that, so we can adapt.
+ * Gesture contract: chrome.sidePanel.open() is rejected unless it runs in
+ * response to a user gesture, and ANY await before it can invalidate that
+ * gesture (observed on current Chrome: the command fired, open() threw).
+ * So the open/close decision here is fully synchronous, using tracked state:
+ *
+ *  - panelOpen: the side panel page holds a 'sidepanel-liveness' port for its
+ *    lifetime; connect = open, disconnect = closed. Covers icon-click and
+ *    command opens alike.
+ *  - lastActiveTab: kept current by tabs.onActivated, seeded at startup.
+ *
+ * runtime.getContexts (Chrome 116+) is demoted to an async self-heal that
+ * reconciles panelOpen shortly after acting — never in the gesture path.
+ * Closing needs Chrome 141+ (sidePanel.close); on older Chrome the toggle
+ * can only open, as documented in README.
  */
-async function toggleSidePanel(): Promise<void> {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab || tab.windowId === undefined) return;
+let panelOpen = false;
+let lastActiveTab: { tabId: number; windowId: number } | null = null;
 
-  let open = false;
-  try {
-    const ctxs = await chrome.runtime.getContexts({
-      contextTypes: ['SIDE_PANEL'],
-      windowIds: [tab.windowId],
-    });
-    open = ctxs.length > 0;
-  } catch {
-    // Older Chrome without getContexts/SIDE_PANEL support: assume closed.
-    open = false;
+/** Reconcile tracked state with the real context list (desync safety net). */
+function verifyPanelOpen(): void {
+  const tab = lastActiveTab;
+  if (!tab) return;
+  setTimeout(() => {
+    chrome.runtime
+      .getContexts({ contextTypes: ['SIDE_PANEL'], windowIds: [tab.windowId] })
+      .then((ctxs) => {
+        panelOpen = ctxs.length > 0;
+      })
+      .catch(() => {});
+  }, 700);
+}
+
+function toggleSidePanel(): void {
+  const tab = lastActiveTab;
+  if (!tab) {
+    console.warn('[browser-agent-ext] side panel toggle failed: no active tab tracked');
+    return;
   }
-
-  try {
-    if (open) {
-      await chrome.sidePanel.close({ tabId: tab.id, windowId: tab.windowId });
-    } else if (tab.id !== undefined) {
-      await chrome.sidePanel.open({ tabId: tab.id });
+  if (panelOpen) {
+    panelOpen = false;
+    try {
+      const res = chrome.sidePanel.close?.({ tabId: tab.tabId, windowId: tab.windowId });
+      Promise.resolve(res).catch((err) =>
+        console.warn('[browser-agent-ext] side panel close failed:', err),
+      );
+    } catch (err) {
+      console.warn('[browser-agent-ext] side panel close failed:', err);
     }
-  } catch (err) {
-    console.warn('[browser-agent-ext] side panel toggle failed:', err);
+    verifyPanelOpen();
+    return;
   }
+  // Synchronous: no await between the command and open().
+  chrome.sidePanel
+    .open({ tabId: tab.tabId })
+    .then(() => {
+      panelOpen = true;
+      verifyPanelOpen();
+    })
+    .catch((err) => {
+      console.warn(`[browser-agent-ext] side panel toggle failed (build ${BUILD_ID}):`, err);
+    });
 }
 
 function toTabInfo(tab: chrome.tabs.Tab): TabInfo {
