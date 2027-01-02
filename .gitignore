@@ -3,4 +3,5 @@ node_modules/
 .wxt/
 *.log
 .DS_Store
-.envsrc/lib/build-info.ts
+.env
+src/lib/build-info.ts
