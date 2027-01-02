@@ -22,7 +22,10 @@ export default defineConfig({
     // chrome://extensions/shortcuts.
     commands: {
       'toggle-sidepanel': {
-        suggested_key: { default: 'Alt+Shift+A', mac: 'Alt+Shift+A' },
+        // Single entry covers both platforms: Chromium converts manifest
+        // "Ctrl" to Command on macOS (extensions/common/command.cc), so this
+        // binds Ctrl+Shift+E on Win/Linux and Cmd+Shift+E on Mac.
+        suggested_key: { default: 'Ctrl+Shift+E' },
         description: 'Toggle the Browser Agent Ext side panel',
       },
     },

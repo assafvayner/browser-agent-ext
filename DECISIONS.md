@@ -69,7 +69,7 @@ M0–M2 codebase. Findings applied:
 (P0: `pnpm test` was red-by-default without HF_TOKEN) + `HF_MODEL` env override.
 
 **Deferred (milestone work, not review gaps)**: conversation persistence +
-checkpointing, token/wall-clock budget guards, `Alt+Shift+A` command, ref
+checkpointing, token/wall-clock budget guards, `Ctrl+Shift+E` command, ref
 freshness position-bucket check, screenshot/read_selection/execute_script
 implementations (gate entries kept for the future tools).
 

@@ -36,7 +36,7 @@ agent overlay (cursor ghost, click ripples, element highlight, active badge).
      usually run without auth, and the UI states clearly when a provider is
      running unauthenticated. HF router and OpenRouter still require a key.
 4. Pin the extension and click its toolbar icon to open the **side panel**.
-   Keyboard: **Alt+Shift+A** toggles the side panel (suggested default; set or
+   Keyboard: **Ctrl+Shift+E** (Cmd+Shift+E on macOS) toggles the side panel (suggested default; set or
    change it at `chrome://extensions/shortcuts`). Closing via the shortcut
    needs Chrome 141+ (`sidePanel.close`); on older Chrome the shortcut
    opens/focuses the panel.

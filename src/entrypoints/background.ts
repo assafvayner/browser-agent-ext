@@ -53,7 +53,7 @@ export default defineBackground(() => {
   });
 
   // Keyboard shortcut (manifest command 'toggle-sidepanel', suggested
-  // Alt+Shift+A; user-configurable at chrome://extensions/shortcuts).
+  // Ctrl+Shift+E (Cmd on macOS); user-configurable at chrome://extensions/shortcuts).
   chrome.commands.onCommand.addListener((command) => {
     if (command === 'toggle-sidepanel') void toggleSidePanel();
   });

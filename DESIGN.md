@@ -329,7 +329,7 @@ contexts. Overlay state is message-driven from the tool host so it survives pane
 - Composer: text input, attach current page / selection as context, model picker
   (grouped by provider, presets first), run controls (stop / pause / step-through for
   cautious mode).
-- Keyboard shortcut to toggle panel (default `Alt+Shift+A`, configurable).
+- Keyboard shortcut to toggle panel (default `Ctrl+Shift+E` / `Cmd+Shift+E` on macOS, configurable).
 - Light/dark following browser theme.
 
 ### Options page (full tab)
