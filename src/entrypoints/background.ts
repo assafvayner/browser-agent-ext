@@ -5,7 +5,7 @@
  * in the side panel.
  */
 import type { BgToPanel, PanelToBg, TabInfo, ContentRequest } from '@/shared/protocol';
-import { check } from '@/lib/policy';
+import { check, isDeniedUrl } from '@/lib/policy';
 import { loadSettings, saveSettings } from '@/lib/settings';
 import type { AppSettings } from '@/shared/types';
 import {
@@ -101,6 +101,12 @@ async function handleMessage(msg: PanelToBg): Promise<BgToPanel> {
     }
     case 'tool:execute':
       return executeTool(msg.call, msg.targetTabId, msg.approved ?? false);
+    default:
+      // Round-5 L4: never resolve with `undefined` — surface unknown types.
+      return {
+        type: 'error',
+        message: `background: unhandled message type ${(msg as { type?: string }).type}`,
+      };
   }
 }
 
@@ -436,6 +442,30 @@ async function sendToContent(
 
 /* ---------------- webfetch ---------------- */
 
+/** Read a response body as text, cancelling once `cap` bytes are exceeded. */
+async function readCapped(res: Response, cap: number): Promise<string> {
+  const reader = res.body?.getReader();
+  if (!reader) return res.text();
+  const dec = new TextDecoder();
+  let out = '';
+  let seen = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    seen += value.byteLength;
+    if (seen > cap) {
+      try {
+        await reader.cancel();
+      } catch {
+        /* best effort */
+      }
+      throw new Error(`webfetch: document too large (> ${cap} bytes)`);
+    }
+    out += dec.decode(value, { stream: true });
+  }
+  return out + dec.decode();
+}
+
 async function webfetch(url: string, maxChars: number): Promise<RunResult> {
   if (!/^https?:\/\//i.test(url)) throw new Error('webfetch: only http(s) URLs');
   const res = await fetch(url, {
@@ -444,11 +474,15 @@ async function webfetch(url: string, maxChars: number): Promise<RunResult> {
     signal: AbortSignal.timeout(20_000),
   });
   if (!res.ok) throw new Error(`webfetch: HTTP ${res.status}`);
-  const contentType = res.headers.get('content-type') ?? '';
-  const raw = await res.text();
-  if (raw.length > MAX_FETCH_BYTES) {
-    throw new Error(`webfetch: document too large (${raw.length} chars > ${MAX_FETCH_BYTES})`);
+  // Round-5 M1/L3: a redirect must not smuggle us onto a denylisted host,
+  // and the size cap must bound what we READ, not just what we keep.
+  if (isDeniedUrl(res.url)) throw new Error(`webfetch: redirected to denied host (${res.url})`);
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > MAX_FETCH_BYTES) {
+    throw new Error(`webfetch: document too large (${declared} bytes > ${MAX_FETCH_BYTES})`);
   }
+  const contentType = res.headers.get('content-type') ?? '';
+  const raw = await readCapped(res, MAX_FETCH_BYTES);
 
   let title = '';
   let text = raw;

@@ -76,6 +76,9 @@ function sanitizeLocalModel(value: unknown): LocalModelSettings {
   return {
     enabled: raw.enabled === true,
     url: typeof raw.url === 'string' && raw.url.length > 0 ? raw.url : def.url,
+    // Missing/false-like → default on: WebGPU is the faster path whenever the
+    // browser has it, and CPU remains the automatic fallback.
+    webgpu: raw.webgpu !== false,
   };
 }
 
@@ -89,12 +92,21 @@ function sanitizeProviders(value: unknown): ProviderConfig[] {
     }
     return snapshot(DEFAULT_SETTINGS.providers);
   }
-  const valid = value.filter(
-    (p) => isPlainObject(p) && typeof (p as Record<string, unknown>).id === 'string',
-  ) as ProviderConfig[];
+  // Round-5 M2: id alone is not enough — a stored provider with a garbage
+  // kind or a non-string baseUrl poisons listModels/authHeaders downstream.
+  const KINDS = new Set(['huggingface', 'openrouter', 'openai-compat']);
+  const valid = value.filter((p): p is ProviderConfig => {
+    if (!isPlainObject(p)) return false;
+    const r = p as Record<string, unknown>;
+    return (
+      typeof r.id === 'string' &&
+      typeof r.baseUrl === 'string' &&
+      KINDS.has(String(r.kind))
+    );
+  });
   // Never return an empty provider list if we had defaults to fall back on.
   if (valid.length === 0) return snapshot(DEFAULT_SETTINGS.providers);
-  return valid.map((p) => ({ ...p }));
+  return valid.map((p) => ({ ...p, enabled: p.enabled !== false }));
 }
 
 function snippet(v: unknown): string {

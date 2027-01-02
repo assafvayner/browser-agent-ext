@@ -295,6 +295,17 @@ async function clearAllData() {
           }}
         />
       </label>
+      <label class="inline">
+        <span>Use WebGPU acceleration (off = CPU only)</span>
+        <input
+          type="checkbox"
+          checked={settings.localModel.webgpu}
+          onchange={(e) => {
+            settings.localModel.webgpu = (e.currentTarget as HTMLInputElement).checked;
+            persist();
+          }}
+        />
+      </label>
       <label>
         <span>GGUF model URL (direct file download)</span>
         <input

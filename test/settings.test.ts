@@ -50,6 +50,48 @@ describe('loadSettings: self-healing (corrupt storage must never throw)', () => 
     expect(s.providers.map((p) => p.id)).toEqual([good.id, 'custom-1']);
   });
 
+  it('drops providers with invalid kind or baseUrl (round-5 M2)', async () => {
+    store = {
+      settings: {
+        providers: [
+          { id: 'bad-kind', kind: 'nonsense', name: 'K', baseUrl: 'http://x/v1', enabled: true },
+          { id: 'bad-url', kind: 'openai-compat', name: 'U', baseUrl: 42, enabled: true },
+          { id: 'ok', kind: 'openai-compat', name: 'O', baseUrl: 'http://x/v1', enabled: true },
+        ],
+      },
+    };
+    const s = await loadSettings();
+    expect(s.providers.map((p) => p.id)).toEqual(['ok']);
+  });
+
+  it('localModel sanitization is fail-closed on enabled and url (round-5 M3)', async () => {
+    // A hand-edited string "yes"/"false" must never arm a multi-GB download.
+    store = { settings: { localModel: { enabled: 'yes', url: 42 } } };
+    let s = await loadSettings();
+    expect(s.localModel).toEqual({
+      enabled: false,
+      url: DEFAULT_SETTINGS.localModel.url,
+      webgpu: DEFAULT_SETTINGS.localModel.webgpu,
+    });
+
+    store = { settings: { localModel: 'garbage' } };
+    s = await loadSettings();
+    expect(s.localModel.enabled).toBe(false);
+
+    store = { settings: { localModel: { enabled: true, url: '' } } };
+    s = await loadSettings();
+    expect(s.localModel).toEqual({ enabled: true, url: DEFAULT_SETTINGS.localModel.url, webgpu: true });
+
+    store = { settings: { localModel: { enabled: true, url: 'http://x/m.gguf' } } };
+    s = await loadSettings();
+    expect(s.localModel).toEqual({ enabled: true, url: 'http://x/m.gguf', webgpu: true });
+
+    // webgpu missing → on; explicit false → CPU-only.
+    store = { settings: { localModel: { enabled: true, url: 'http://x/m.gguf', webgpu: false } } };
+    s = await loadSettings();
+    expect(s.localModel.webgpu).toBe(false);
+  });
+
   it('falls back to defaults when every provider entry is invalid', async () => {
     store = { settings: { providers: [null, 'x'] } };
     expect((await loadSettings()).providers).toEqual(DEFAULT_SETTINGS.providers);

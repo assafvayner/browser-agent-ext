@@ -120,11 +120,16 @@ class PageAgent {
               ? el.getAttribute('aria-checked') === 'true'
               : undefined,
         value:
-          el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
-            ? el.value.slice(0, 80)
-            : el instanceof HTMLSelectElement
-              ? el.value
-              : undefined,
+          el instanceof HTMLInputElement &&
+          (el.type === 'password' || el.getAttribute('autocomplete') === 'current-password')
+            ? // Round-5 M4: never ship credential-field contents to a
+              // third-party model provider.
+              '••••••'
+            : el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+              ? el.value.slice(0, 80)
+              : el instanceof HTMLSelectElement
+                ? el.value
+                : undefined,
       });
     }
     return { epoch: this.refEpoch, elements };

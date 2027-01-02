@@ -8,8 +8,9 @@
 // (wllama speaks the OpenAI dialect incl. streamed tool_calls deltas).
 // WebGPU acceleration and model-file picker UI are deferred.
 
-import type { Wllama } from '@wllama/wllama';
+import type { ChatCompletionTool, Wllama } from '@wllama/wllama';
 import type { ChatEvent, ProviderConfig, ToolCall } from '@/shared/types';
+import { accumulateToolCallFragment, finalizeToolCalls } from './chat-accumulate';
 import type { ChatRequest } from './providers';
 
 /** Virtual provider id shown in the side panel provider selector. */
@@ -21,7 +22,7 @@ export type LocalModelState =
   | { phase: 'idle' }
   | { phase: 'downloading'; loaded: number; total: number }
   | { phase: 'loading' }
-  | { phase: 'ready'; modelName: string }
+  | { phase: 'ready'; modelName: string; gpu: boolean }
   | { phase: 'error'; message: string };
 
 let state: LocalModelState = { phase: 'idle' };
@@ -51,6 +52,16 @@ export function isLocalReady(): boolean {
 const WASM_URL = 'wasm/wllama.wasm';
 
 /**
+ * Context window for the in-browser model. wllama's default (1024) is far
+ * below the agent's own footprint: system prompt + tool schemas alone are
+ * ~2k tokens, which the backend rejects with exceed_context_size_error.
+ * 4096 leaves room for tool results and a short reply on a 4B model without
+ * pushing the KV cache past what the wasm heap can hold alongside the
+ * weights on a CPU-only run.
+ */
+const LOCAL_N_CTX = 4096;
+
+/**
  * The wasm runtime is opt-in packaging (D19): plain `pnpm build` ships
  * without it to keep artifacts small; `pnpm build:local-model` includes it.
  * Probe before importing anything so a default build fails with a clear
@@ -70,7 +81,7 @@ export async function localRuntimeAvailable(): Promise<boolean> {
  * Concurrent calls share one load; a failed load resets to idle so the UI
  * can retry.
  */
-export function loadLocalModel(url: string): Promise<void> {
+export function loadLocalModel(url: string, opts: { webgpu?: boolean } = {}): Promise<void> {
   if (wllama?.isModelLoaded()) return Promise.resolve();
   if (loadPromise) return loadPromise;
 
@@ -90,15 +101,33 @@ export function loadLocalModel(url: string): Promise<void> {
         // Bundled next to the panel page; extension pages can't reach
         // node_modules at runtime.
         { default: chrome.runtime.getURL(WASM_URL) },
-        { suppressNativeLog: true },
+        {
+          suppressNativeLog: true,
+          // wllama logs backend inference failures via logger().error with a
+          // JSON payload; route its internal logging through labeled console
+          // levels so app-level console-error checks stay meaningful.
+          logger: {
+            debug: (...a: unknown[]) => console.debug('[wllama]', ...a),
+            log: (...a: unknown[]) => console.debug('[wllama]', ...a),
+            warn: (...a: unknown[]) => console.warn('[wllama]', ...a),
+            error: (...a: unknown[]) => console.warn('[wllama] (backend error)', ...a),
+          },
+        },
       );
       await w.loadModelFromUrl(url, {
         // Cache the multi-GB download in browser storage so repeat sessions
         // don't re-fetch it. If the cache backend is unavailable wllama
         // falls back to a fresh download.
         useCache: true,
+        n_ctx: LOCAL_N_CTX,
+        // wllama offloads all layers to WebGPU automatically when the browser
+        // has it; n_gpu_layers=0 is the CPU-only escape hatch.
+        n_gpu_layers: opts.webgpu === false ? 0 : 99999,
         progressCallback: ({ loaded, total }) => {
-          if (state.phase === 'downloading') {
+          if (state.phase === 'loading') return; // download done; init in progress
+          if (total > 0 && loaded >= total) {
+            setState({ phase: 'loading' });
+          } else {
             setState({ phase: 'downloading', loaded, total });
           }
         },
@@ -106,7 +135,8 @@ export function loadLocalModel(url: string): Promise<void> {
       wllama = w;
       const meta = w.getModelMetadata().meta ?? {};
       const nameFromUrl = decodeURIComponent(url.split('/').pop() ?? 'model');
-      setState({ phase: 'ready', modelName: meta['general.name'] ?? nameFromUrl });
+      const gpu = opts.webgpu !== false && w.isSupportWebGPU();
+      setState({ phase: 'ready', modelName: meta['general.name'] ?? nameFromUrl, gpu });
     } catch (err) {
       wllama = null;
       setState({ phase: 'error', message: (err as Error)?.message ?? String(err) });
@@ -151,7 +181,7 @@ export async function* localChatStream(
     const stream = await w.createChatCompletion({
       messages: req.messages as Parameters<typeof w.createChatCompletion>[0]['messages'],
       stream: true,
-      ...(req.tools ? { tools: req.tools as never } : {}),
+      ...(req.tools ? { tools: req.tools as ChatCompletionTool[] } : {}),
       ...(req.maxTokens ? { max_tokens: req.maxTokens } : {}),
       ...(req.signal ? { abortSignal: req.signal } : {}),
     });
@@ -164,14 +194,7 @@ export async function* localChatStream(
         yield { type: 'delta', text: delta.content };
       }
       for (const tc of (delta?.tool_calls ?? []) as WllamaToolDelta[]) {
-        const idx = tc.index ?? 0;
-        const cur =
-          toolCalls.get(idx) ??
-          ({ id: '', type: 'function', function: { name: '', arguments: '' } } as ToolCall);
-        if (tc.id) cur.id = tc.id;
-        if (tc.function?.name) cur.function.name += tc.function.name;
-        if (tc.function?.arguments) cur.function.arguments += tc.function.arguments;
-        toolCalls.set(idx, cur);
+        accumulateToolCallFragment(toolCalls, tc);
       }
     }
   } catch (err) {
@@ -183,7 +206,7 @@ export async function* localChatStream(
     return;
   }
 
-  const calls = [...toolCalls.values()].filter((c) => c.function.name);
+  const calls = finalizeToolCalls(toolCalls);
   yield { type: 'done', finishReason, toolCalls: calls.length > 0 ? calls : undefined };
 }
 

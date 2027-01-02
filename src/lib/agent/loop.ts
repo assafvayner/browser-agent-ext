@@ -167,7 +167,8 @@ export async function runAgent(opts: AgentRunOptions): Promise<string> {
     if (step === maxSteps) {
       for await (const ev of streamFn({ provider, model, messages, signal })) {
         if (ev.type === 'delta') {
-          textDelta = '';
+          // Round-5 M2: accumulate, don't reset — the final turn's text is
+          // what gets stored as the assistant message in history.
           textDelta += ev.text;
           onEvent({ type: 'assistant_delta', text: ev.text });
         } else if (ev.type === 'done') {

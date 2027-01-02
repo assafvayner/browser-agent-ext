@@ -14,6 +14,7 @@ import {
   isLocalReady,
   loadLocalModel,
   onLocalModelState,
+  unloadLocalModel,
   type LocalModelState,
 } from '@/lib/local-model';
 
@@ -60,9 +61,14 @@ function localLoadPct(s: LocalModelState): number {
 
 function clickLoadLocal(): void {
   if (!settings) return;
-  void loadLocalModel(settings.localModel.url).catch(() => {
+  void loadLocalModel(settings.localModel.url, { webgpu: settings.localModel.webgpu }).catch(() => {
     /* state carries the error message for the UI */
   });
+}
+
+function clickUnloadLocal(): void {
+  unloadLocalModel();
+  void refreshModels();
 }
 
 onMount(async () => {
@@ -83,6 +89,14 @@ onMount(() =>
     }
   }),
 );
+
+// Round-6 user report: the panel kept showing a stale tab picture after the
+// user switched tabs. Re-resolve on activation so the chip never lies.
+onMount(() => {
+  const onActivated = () => void refreshTargetTab();
+  chrome.tabs.onActivated.addListener(onActivated);
+  return () => chrome.tabs.onActivated.removeListener(onActivated);
+});
 
 async function boot() {
   settings = await loadSettings();
@@ -114,6 +128,18 @@ async function onSettingsChanged() {
   try {
     const prev = settings;
     settings = await loadSettings();
+
+    // Round-5 ui-M1: feature switched off while active must not leave a
+    // dangling selection that still runs against the disabled feature.
+    if (!settings.localModel.enabled && settings.activeProviderId === LOCAL_PROVIDER_ID) {
+      const fallback =
+        settings.providers.find((p) => p.enabled && hasCredential(p)) ??
+        settings.providers.find((p) => p.enabled && !providerRequiresCredential(p));
+      if (fallback) {
+        settings.activeProviderId = fallback.id;
+        await saveSettings(settings);
+      }
+    }
 
     // Feedback #6: announce fresh grants to the agent on its next run, so a
     // mid-conversation permission grant resumes proactively.
@@ -148,6 +174,14 @@ async function onSettingsChanged() {
 }
 
 function hasCredential(p: ProviderConfig): boolean {
+  // Mirror getCredential()'s expiry rule (round-5 ui-M2): an expired OAuth
+  // token is not a credential, so the UI can point at re-sign-in instead of
+  // dumping a raw 401.
+  if (p.kind === 'huggingface' && p.oauth?.accessToken) {
+    const expired = p.oauth.expiresAt !== undefined && p.oauth.expiresAt < Date.now();
+    if (!expired) return true;
+  }
+  return Boolean(p.apiKey);
   return Boolean(p.apiKey || p.oauth?.accessToken);
 }
 
@@ -216,6 +250,9 @@ async function saveQuietly() {
 async function refreshModels() {
   const provider = activeProvider();
   if (!provider || !settings) return;
+  // Bump FIRST (round-5 ui-H1): every branch, including the local one, must
+  // invalidate in-flight catalog fetches from a previous provider.
+  const gen = ++modelsGen;
   // In-browser model: no catalog to fetch; the "model" exists once the GGUF
   // is loaded into wasm.
   if (provider.id === LOCAL_PROVIDER_ID) {
@@ -225,7 +262,6 @@ async function refreshModels() {
     modelsLoading = false;
     return;
   }
-  const gen = ++modelsGen; // L2 fix: discard stale responses when switching providers fast
   models = [];
   modelError = '';
   selectedModel = '';
@@ -267,6 +303,18 @@ async function send() {
   items = [...items, { kind: 'user', text }];
   items = [...items, { kind: 'assistant', text: '', streaming: true }];
   running = true;
+  // Round-6 user report: "current tab" meant the tab the user is LOOKING at,
+  // while page tools target the DESIGNATED tab. Announce the live active tab
+  // on every turn so the agent resolves references correctly.
+  const activeRes = (await chrome.runtime.sendMessage({ type: 'tabs:getActive' })) as BgToPanel;
+  if (activeRes.type === 'tabs:active' && activeRes.tab) {
+    contextNotes = [
+      ...contextNotes,
+      `User is currently viewing tab ${activeRes.tab.id} (${activeRes.tab.title || activeRes.tab.url}). ` +
+        `"Current tab"/"this page" refers to that tab. ` +
+        `Agent-controlled page tools target tab ${targetTab ? targetTab.id : '(none designated)'}.`,
+    ];
+  }
   abort = new AbortController();
   // Badge truthfulness: enable Stop + say "working" while the run lives.
   if (targetTab) {
@@ -425,7 +473,7 @@ function argsPreview(argsText: string): string {
 
 <main>
   <header>
-    <select onchange={onProviderChange} value={settings?.activeProviderId ?? ''}>
+    <select onchange={onProviderChange} value={settings?.activeProviderId ?? ''} aria-label="Active provider">
       {#each settings?.providers ?? [] as p (p.id)}
         <option value={p.id}>{p.name}{providerLabelSuffix(p)}</option>
       {/each}
@@ -433,7 +481,7 @@ function argsPreview(argsText: string): string {
         <option value={LOCAL_PROVIDER_ID}>🖥 {LOCAL_PROVIDER_CONFIG.name}</option>
       {/if}
     </select>
-    <select onchange={onModelChange} value={selectedModel} disabled={modelsLoading || models.length === 0}>
+    <select onchange={onModelChange} value={selectedModel} disabled={modelsLoading || models.length === 0} aria-label="Model">
       {#if modelsLoading}
         <option>loading…</option>
       {:else if models.length === 0}
@@ -478,12 +526,22 @@ function argsPreview(argsText: string): string {
   {/if}
 
   {#if settings?.localModel.enabled && settings.activeProviderId === LOCAL_PROVIDER_ID && localState.phase !== 'ready'}
-    <div class="setupbar">
+    <div class="setupbar" aria-live="polite">
       {#if localState.phase === 'downloading'}
-        <p class="small">
-          Downloading model… {localLoadPct(localState)}%
-          ({fmtMb(localState.loaded)} / {fmtMb(localState.total)} MB)
-        </p>
+        {#if localState.total > 0}
+          <p
+            class="small"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={localLoadPct(localState)}
+          >
+            Downloading model… {localLoadPct(localState)}%
+            ({fmtMb(localState.loaded)} / {fmtMb(localState.total)} MB)
+          </p>
+        {:else}
+          <p class="small">Downloading model… (size unknown)</p>
+        {/if}
       {:else if localState.phase === 'loading'}
         <p class="small">Initializing WebAssembly runtime…</p>
       {:else if localState.phase === 'error'}
@@ -499,6 +557,22 @@ function argsPreview(argsText: string): string {
     </div>
   {/if}
 
+  {#if settings?.localModel.enabled && settings.activeProviderId === LOCAL_PROVIDER_ID && localState.phase === 'ready'}
+    <div class="setupbar">
+      <p class="muted small">
+        In-browser model loaded{localState.modelName ? ` (${localState.modelName})` : ''} —
+        {#if localState.gpu}
+          <span class="chip" title="Layers offloaded to WebGPU">WebGPU</span>
+        {:else}
+          <span class="chip" title="No WebGPU in this browser (or disabled in settings); running on CPU wasm">CPU</span>
+        {/if}
+      </p>
+      <button onclick={clickUnloadLocal} title="Free the wasm heap; the model reloads on next use">
+        Unload model
+      </button>
+    </div>
+  {/if}
+
   {#if modelError}
     <div class="setupbar">
       <p class="error small">{modelError}</p>
@@ -510,7 +584,7 @@ function argsPreview(argsText: string): string {
     {#if items.length === 0}
       <p class="muted empty">
         1. Open a page you want help with.<br />
-        2. Click "Let agent use this tab".<br />
+        2. Click "Use this tab".<br />
         3. Ask me to do something.<br /><br />
         <span class="small">(Reload the page once after installing the extension so the
         page agent can load.)</span>
@@ -569,7 +643,7 @@ function argsPreview(argsText: string): string {
       bind:value={input}
       disabled={running}
       onkeydown={(e) => {
-        if (e.key === 'Enter' && !e.shiftKey) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
           e.preventDefault();
           send();
         }

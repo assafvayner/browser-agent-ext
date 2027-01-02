@@ -82,8 +82,9 @@ no API, nothing leaves the machine. Off by default.
   shown; ~2.5 GB for the default Qwen3-4B Q4_K_M, cached by the browser).
 - The wasm runtime is opt-in packaging: default builds stay small (≈400 KB).
   To bundle it: `pnpm build:local-model`. Default-build error messages say so.
-- Runs on CPU wasm (single-thread: extension pages can't be cross-origin
-  isolated); WebGPU acceleration is future work. Closing the panel unloads
+- **WebGPU acceleration on by default** (wllama offloads all layers when the
+  browser has WebGPU; verified in-extension). Settings expose a CPU-only
+  switch; the ready bar shows which backend is live. Closing the panel unloads
   the model.
 - e2e: `LOCAL_GGUF=/path/to/model.gguf pnpm test:e2e` (needs a
   `build:local-model` build).

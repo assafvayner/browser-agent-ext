@@ -61,7 +61,8 @@ export function searchExcerpts(
 
 /**
  * Evict oldest docs until the store fits within (maxDocs, maxTotalChars).
- * Mutates and returns the same record for convenience.
+ * Returns a NEW record (the input is not mutated); callers must use the
+ * return value.
  */
 export function evictDocs(
   docs: Record<string, StoredDoc>,

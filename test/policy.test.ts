@@ -26,6 +26,12 @@ describe('policy: denylist (always on)', () => {
     expect(r.allow).toBe(false);
   });
 
+  it('denies webfetch to denied urls (round-5 M1 regression: was previously unguarded)', () => {
+    const r = check(ctx({ toolName: 'webfetch', args: { url: 'https://chromewebstore.google.com/detail/x' } }));
+    expect(r.allow).toBe(false);
+    if (r.allow === false) expect(r.code).toBe('ERR_DENIED_DOMAIN');
+  });
+
   it('denies open_tab to denied urls (H2 regression: was previously unguarded)', () => {
     const r = check(ctx({ toolName: 'open_tab', args: { url: 'chromewebstore.google.com/detail/x' } }));
     expect(r.allow).toBe(false);
@@ -94,7 +100,10 @@ describe('policy: close_tab ownership (H1 regression)', () => {
 });
 
 describe('policy: target-tab scoping', () => {
-  const pageTools = ['get_page_snapshot', 'click', 'type_text', 'scroll', 'wait_for', 'get_text'];
+  const pageTools = [
+    'get_page_snapshot', 'click', 'type_text', 'scroll', 'wait_for', 'get_text',
+    'select_option', 'hover', 'fill_and_submit', // round-5 M1: fill_and_submit was unscoped
+  ];
 
   it('denies page tools when no target tab is designated', () => {
     for (const toolName of pageTools) {

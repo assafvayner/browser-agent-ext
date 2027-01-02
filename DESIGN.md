@@ -101,7 +101,9 @@ mode can use an offscreen document + notifications.
 - **Svelte** (via `@wxt-dev/svelte`) for side panel + options UI.
 - **Zod** schemas shared between agent tool definitions, the message protocol, and
   provider request/response validation.
-- **vitest** for unit tests; **Playwright** (with the built extension loaded, fake LLM
+- **vitest** for unit tests; **Playwright** (D10's named tool; implemented with
+  puppeteer-core — same intent: built extension in real Chrome + fake LLM,
+  see `scripts/e2e.mjs`) (with the built extension loaded, fake LLM
   provider) for E2E from M2 onward.
 
 ---

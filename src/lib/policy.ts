@@ -35,15 +35,25 @@ const DENYLIST_PREFIXES = [
 ];
 
 /** Tools that always require confirmation outside danger mode. */
-const CONFIRM_TOOLS = new Set(['execute_script']);
+export const CONFIRM_TOOLS = new Set(['execute_script']);
 
-/** Tools whose args.url must pass the denylist + scheme check (H2 fix). */
-const URL_ARG_TOOLS = new Set(['navigate', 'open_tab']);
+/**
+ * Tools whose args.url must pass the denylist + scheme check (H2 fix).
+ * webfetch belongs here too (round-5 M1): the denylist applies "in any mode"
+ * per DESIGN §6, and fetching a denied origin's content is the same act as
+ * opening it.
+ */
+export const URL_ARG_TOOLS = new Set(['navigate', 'open_tab', 'webfetch']);
+
+/** Tools that need no target tab at all (classification cross-check, tests). */
+export const TABLESS_TOOLS = new Set([
+  'webfetch', 'webfetch_read', 'list_tabs', 'open_tab', 'close_tab', 'wait_for_permission',
+]);
 
 /** Tools that require a designated (or agent-owned) target tab. */
-const SCOPED_TOOLS = new Set([
+export const SCOPED_TOOLS = new Set([
   'get_page_snapshot', 'get_text', 'click', 'type_text', 'select_option',
-  'press_key', 'scroll', 'hover', 'wait_for', 'navigate',
+  'press_key', 'scroll', 'hover', 'wait_for', 'navigate', 'fill_and_submit',
 ]);
 
 export interface GateContext {

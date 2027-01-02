@@ -1,6 +1,7 @@
 import type { ChatEvent, ChatMessage, ModelInfo, ProviderConfig, ToolCall } from '@/shared/types';
 import { getCredential } from './settings';
 import { parseSse } from './sse';
+import { accumulateToolCallFragment, finalizeToolCalls } from './chat-accumulate';
 
 /**
  * OpenAI-compatible chat adapter. All supported providers (HF router,
@@ -147,6 +148,11 @@ export async function* chatStream(req: ChatRequest): AsyncGenerator<ChatEvent> {
       }),
     });
   } catch (err) {
+    // Round-5 M5: the user's own Stop must not surface as a network error.
+    if ((err as Error)?.name === 'AbortError' || signal?.aborted) {
+      yield { type: 'done', finishReason: 'aborted' };
+      return;
+    }
     yield { type: 'error', message: `Network error: ${(err as Error).message}` };
     return;
   }
@@ -189,14 +195,7 @@ export async function* chatStream(req: ChatRequest): AsyncGenerator<ChatEvent> {
         yield { type: 'delta', text: delta.content };
       }
       for (const tc of delta?.tool_calls ?? []) {
-        const idx = tc.index ?? 0;
-        const cur =
-          toolCalls.get(idx) ??
-          ({ id: '', type: 'function', function: { name: '', arguments: '' } } as ToolCall);
-        if (tc.id) cur.id = tc.id;
-        if (tc.function?.name) cur.function.name += tc.function.name;
-        if (tc.function?.arguments) cur.function.arguments += tc.function.arguments;
-        toolCalls.set(idx, cur);
+        accumulateToolCallFragment(toolCalls, tc);
       }
     }
   } catch (err) {
@@ -208,7 +207,7 @@ export async function* chatStream(req: ChatRequest): AsyncGenerator<ChatEvent> {
     return;
   }
 
-  const calls = [...toolCalls.values()].filter((c) => c.function.name);
+  const calls = finalizeToolCalls(toolCalls);
   yield { type: 'done', finishReason, toolCalls: calls.length > 0 ? calls : undefined };
 }
 

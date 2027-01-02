@@ -13,7 +13,7 @@
 | D7 | Local models | **No localhost auto-detection.** User explicitly types an API URL (Ollama/vLLM/llama.cpp/etc.) via the custom OpenAI-compatible provider. Punted to later milestone (M6). |
 | D8 | UI surface | Side panel **and** a **floating in-page overlay** showing agent mouse movement and especially clicks (cursor ghost, ripples, element highlight, active badge). |
 | D9 | Memory | Conversation history only in v1; cross-session memory deferred. |
-| D10 | Testing | vitest unit tests for providers/agent-loop/tool-schemas from day one; Playwright E2E (real Chrome + extension + fake LLM) from M2. |
+| D10 | Testing | vitest unit tests for providers/agent-loop/tool-schemas from day one; Playwright E2E (real Chrome + extension + fake LLM) from M2. **Implemented with puppeteer-core** (same intent: real Chrome + built extension + fake LLM; Playwright's extension loading proved clunkier in this environment). |
 | D11 | Stack | **Svelte** (not Preact) for panel/options UI. WXT + TypeScript + Zod accepted. |
 | D12 | Additions | (a) **MCP support**; (b) basic tools — **`webfetch`** now, `websearch` later; (c) **"Sign in with Hugging Face"** OAuth to obtain inference tokens instead of pasting them. |
 
@@ -124,3 +124,73 @@ implementations (gate entries kept for the future tools).
   pthreads; WebGPU acceleration deferred to a later round.
 - Test model for this milestone: `unsloth/Qwen3-4B-Instruct-2507-GGUF`
   (Q4_K_M, ~2.5 GB), per maintainer.
+
+## Round 6 (review round 5 fixes)
+
+Review fan-out (general/tests/ui, fresh context) over the M6 slice produced 3 H and
+10 M findings; all H plus the high-confidence M were fixed in one round:
+
+- **e2e honesty:** live/local reply assertion now targets the assistant bubble
+  (the user prompt bubble made `body.innerText` checks unfailable); SW console
+  listeners attach per worker target and follow idle-restarts, with an explicit
+  "listener attached" check; seed is written from the options page before the
+  panel boots (boot() writes defaults and raced the seed); LOCAL mode bails
+  immediately when the model fails to load; readiness asserted via select value,
+  not `innerText` of a collapsed select; static GGUF server uses an ephemeral
+  port and clean 416s.
+- **Gate chokepoint:** `fill_and_submit` added to `SCOPED_TOOLS`; `webfetch`
+  added to `URL_ARG_TOOLS` (denylist applies to fetches too, post-redirect
+  `res.url` re-checked); `TABLESS_TOOLS` exported and a classification test
+  asserts every `TOOL_SCHEMAS` entry is scoped/tabless/confirm — no page tool
+  can slip past `check()` again.
+- **Runtime fixes:** final tool-less turn accumulates text (was resetting per
+  chunk, truncating persisted history); `chatStream` maps AbortError to
+  done/aborted instead of a spurious "Network error"; password/`current-password`
+  field values are masked in page snapshots (never sent to providers);
+  webfetch checks `content-length` up front and cancels the stream at the cap;
+  `handleMessage` has a default branch instead of resolving `undefined`.
+- **Shared tool-call accumulator** extracted to `src/lib/chat-accumulate.ts`
+  and unit-tested via a new `test/chat-stream.test.ts` (SSE contract: deltas,
+  fragment accumulation, orphan-fragment drop, malformed-payload skip, HTTP
+  error, abort, request body shape).
+- **Settings:** `sanitizeProviders` validates `kind`/`baseUrl` (not just `id`)
+  and coerces `enabled`; `localModel` sanitization is tested fail-closed.
+- **UI:** `modelsGen` bumped before every `refreshModels` branch (stale remote
+  catalog could contaminate the local selector); `hasCredential` mirrors
+  `getCredential`'s expiry rule; disabled-in-browser-model while active falls
+  back to the first usable provider; a11y labels/`aria-live`/progressbar on the
+  new controls; IME-safe Enter; "Unload model" button wires the previously dead
+  `unloadLocalModel`; "size unknown" copy before headers resolve.
+
+Deferred (logged, not fixed): mock tool-call e2e scenario (covers gate+loop+bg
+round-trip); cancel + persistent indicator for multi-GB downloads; splitting
+`targetTabIds` out of the settings blob to end the read-modify-write race;
+hardcoded default GGUF URL kept per D19 despite D18's no-hardcoded-models rule
+(feature is off by default).
+
+## Round 7 (WebGPU, context size, tab semantics)
+
+- **D20 | In-browser backend | WebGPU on, CPU fallback automatic.** wllama v4
+  offloads all layers to WebGPU whenever `isSupportWebGPU()`; verified live in
+  the extension-page context (sandbox Chrome via SwiftShader; laptop Chrome via
+  real GPU). Settings expose `localModel.webgpu` (default true) as the
+  CPU-only escape hatch (`n_gpu_layers: 0`); the ready bar shows a WebGPU/CPU
+  chip so the backend is never a mystery. No worker/CSP obstacle: main
+  inference is one main-thread wasm instance; workers only appear for >4 GB
+  RPC shards.
+- **D21 | In-browser context size | explicit `n_ctx: 4096`.** wllama's default
+  (1024) is below the agent's own footprint: system prompt + tool schemas ≈
+  2037 tokens, which the backend rejects with `exceed_context_size_error`
+  (captured from wllama's logger). 4096 keeps the KV cache inside what the
+  wasm heap can hold next to 4 B-class weights on CPU-only runs. Longer
+  conversations belong to the deferred budget-guard milestone, not to a
+  silent context bump.
+- **wllama's internal logger is relabeled** (`[wllama]`, backend errors at
+  warn level): its `logger().error` fired console-level noise for backend
+  inference failures while the user-facing error already surfaces in the chat
+  thread; app-level console-error checks must stay meaningful.
+- **Tab semantics (user report).** "Current tab" meant the tab the user is
+  viewing; page tools target the *designated* tab. Fixes: the panel re-resolves
+  on `chrome.tabs.onActivated` (the chip never goes stale), and every user turn
+  injects a context note naming the live active tab vs the designated tab, so
+  the agent resolves "this page"/"current tab" correctly instead of guessing.

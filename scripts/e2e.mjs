@@ -60,6 +60,22 @@ function startStaticServer(rootDir) {
     }
     const size = fs.statSync(file).size;
     const range = req.headers.range;
+    // Round-5 tests-L1: suffix ranges (bytes=-N) are ambiguous here and an
+    // unsatisfiable start must be a clean 416, not silently wrong data.
+    if (range) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+      if (!m || (m[1] === '' && m[2] === '')) {
+        res.writeHead(416);
+        res.end();
+        return;
+      }
+      const start = m[1] ? parseInt(m[1], 10) : 0;
+      if (start >= size) {
+        res.writeHead(416);
+        res.end();
+        return;
+      }
+    }
     const headers = {
       'content-type': 'application/octet-stream',
       'accept-ranges': 'bytes',
@@ -78,7 +94,12 @@ function startStaticServer(rootDir) {
     if (req.method === 'HEAD') { res.end(); return; }
     fs.createReadStream(file).pipe(res);
   });
-  return new Promise((r) => srv.listen(8099, '127.0.0.1', () => r(srv)));
+  // Round-5 tests-L1: ephemeral port, like the mock server — a fixed port
+  // makes concurrent/parallel runs collide with EADDRINUSE.
+  return new Promise((r, reject) => {
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => r(srv));
+  });
 }
 
 // ---------------------------------------------------------------- mock provider
@@ -95,7 +116,8 @@ if (MODE === 'local') {
     process.exit(1);
   }
   server = await startStaticServer(path.dirname(ggufPath));
-  const url = `http://127.0.0.1:8099/${path.basename(ggufPath)}`;
+  const port = server.address().port;
+  const url = `http://127.0.0.1:${port}/${path.basename(ggufPath)}`;
   prompt = 'Reply with exactly one word: PONG';
   expectReply = /pong/i;
   seed = {
@@ -198,7 +220,7 @@ const browser = await puppeteer.launch({
   executablePath: process.env.CHROME_BIN ?? '/usr/bin/google-chrome',
   headless: true,
   enableExtensions: [EXT_DIR],
-  args: ['--no-sandbox', '--disable-gpu'],
+  args: ['--no-sandbox', '--disable-gpu', '--enable-unsafe-webgpu', '--use-angle=swiftshader'],
 });
 
 try {
@@ -211,10 +233,22 @@ try {
   check('extension loads (service worker started)', true);
 
   const swErrors = [];
-  const worker = await swTarget.worker().catch(() => null);
-  worker?.on('error', (e) => swErrors.push(String(e)));
-  worker?.on('console', (msg) => {
-    if (msg.type() === 'error') swErrors.push(msg.text());
+  const attachSw = async (t) => {
+    const w = await t.worker().catch(() => null);
+    if (!w) return false;
+    w.on('error', (e) => swErrors.push(String(e)));
+    w.on('console', (m) => {
+      if (m.type() === 'error') swErrors.push(m.text());
+    });
+    return true;
+  };
+  // Round-5 tests-M5: MV3 workers idle-terminate and get replaced (guaranteed
+  // during a multi-minute model download); attach to every worker target.
+  let swAttached = await attachSw(swTarget);
+  browser.on('targetcreated', (t) => {
+    if (t.type() === 'service_worker') {
+      void attachSw(t).then((ok) => { swAttached = swAttached || ok; });
+    }
   });
 
   // ------------------------------------------------------- side panel as a tab
@@ -282,15 +316,37 @@ try {
     check('side panel exposes Download & load for the in-browser model', clicked);
     let ready = true;
     try {
-      await page.waitForFunction(
-        () => document.body.innerText.includes('gguf-local'),
-        { timeout: 600000 },
-      );
+      // Round-5 tests-L6: collapsed <select> option text in innerText is
+      // engine-dependent; the selected value is the stable signal.
+      await page.waitForFunction(() => {
+        const sel = document.querySelectorAll('select')[1];
+        return Boolean(sel && sel.value === 'gguf-local' && !sel.disabled);
+      }, { timeout: 600000 });
     } catch {
       ready = false;
     }
     check('in-browser model loads (download + wasm init)', ready,
       ready ? '' : 'model never became selectable within 600s');
+    let backend = '';
+    try {
+      backend = await page.evaluate(() => {
+        const chip = Array.from(document.querySelectorAll('.setupbar .chip')).find((c) =>
+          /WebGPU|CPU/.test(c.textContent ?? ''),
+        );
+        return chip?.textContent?.trim() ?? '';
+      });
+    } catch {
+      backend = '';
+    }
+    check('in-browser backend reported (WebGPU or CPU)', Boolean(backend), backend);
+    if (backend) console.log(`Local mode: inference backend = ${backend}`);
+
+    if (!ready) {
+      // Round-5 tests-M7: don't burn another 420s waiting on a dead model.
+      await browser.close();
+      server?.close();
+      process.exit(1);
+    }
   }
   await page.click(composer);
   await page.type(composer, prompt);
@@ -301,8 +357,14 @@ try {
   let streamed = true;
   try {
     if (expectReply) {
+      // Round-5 tests-H1: the user's own bubble already contains the prompt
+      // text, so body.innerText can never fail this check. Assert on the
+      // assistant bubble only.
       await page.waitForFunction(
-        (src) => new RegExp(src, 'i').test(document.body.innerText),
+        (src) =>
+          Array.from(document.querySelectorAll('.msg:not(.user) .bubble')).some((el) =>
+            new RegExp(src, 'i').test(el.textContent ?? ''),
+          ),
         { timeout },
         expectReply.source,
       );
@@ -327,6 +389,7 @@ try {
   );
   check('side panel page has no console/page errors', pageErrors.length === 0,
     pageErrors.join(' | '));
+  check('service worker console listener attached', swAttached);
   check('service worker has no console errors', swErrors.length === 0, swErrors.join(' | '));
 
   // ------------------------------------------------------------ options page

@@ -46,6 +46,12 @@ export interface LocalModelSettings {
   enabled: boolean;
   /** Direct GGUF URL (HF resolve link, local server, anything fetchable). */
   url: string;
+  /**
+   * WebGPU offload (wllama auto-enables it when the browser has it; false
+   * forces CPU-only via n_gpu_layers=0). Performance hint only — the model
+   * loads either way.
+   */
+  webgpu: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -73,6 +79,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   localModel: {
     enabled: false,
     url: 'https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf',
+    webgpu: true,
   },
 };
 
