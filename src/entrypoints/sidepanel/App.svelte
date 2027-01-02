@@ -6,6 +6,7 @@ import { loadSettings, providerRequiresCredential, saveSettings } from '@/lib/se
 import { listModels, pickDefaultModel } from '@/lib/providers';
 import { renderMarkdown } from '@/lib/markdown';
 import { runAgent, type RunEvent } from '@/lib/agent/loop';
+import { BUILD_ID } from '@/lib/build-info';
 import {
   LOCAL_MODEL_ID,
   LOCAL_PROVIDER_CONFIG,
@@ -75,7 +76,8 @@ onMount(async () => {
   try {
     await boot();
   } catch (err) {
-    console.error('[browser-agent-ext] sidepanel boot failed:', err);
+    // The build id makes stale-bundle confusion diagnosable at a glance.
+    console.error(`[browser-agent-ext] sidepanel boot failed (build ${BUILD_ID}):`, err);
     bootError = String((err as Error)?.message ?? err);
   }
 });
