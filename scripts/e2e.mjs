@@ -189,6 +189,7 @@ if (MODE === 'local') {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   mockPort = server.address().port;
   seed = {
+    localModel: { enabled: true, url: 'http://127.0.0.1:9/never-fetched.gguf' },
     providers: [
       {
         id: 'mock',
@@ -267,6 +268,25 @@ try {
 
   const composer = 'textarea[placeholder="Message…"]';
   await page.waitForSelector(composer, { timeout: 10000 });
+
+  // Round-6 user report: enabling in-browser inference in settings used to
+  // show no Download & load button unless the local provider was ALSO active
+  // in the panel — a chicken-and-egg. The button must appear on enable.
+  if (MODE !== 'local') {
+    let loadBtn = true;
+    try {
+      await page.waitForFunction(
+        () =>
+          Array.from(document.querySelectorAll('button')).some((b) =>
+            b.textContent?.includes('Download & load'),
+          ),
+        { timeout: 10000 },
+      );
+    } catch {
+      loadBtn = false;
+    }
+    check('Download & load visible once enabled (no provider pick needed)', loadBtn);
+  }
 
   if (MODE !== 'local') {
     // A keyless openai-compat provider must be usable AND say so in the UI.

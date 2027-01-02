@@ -319,10 +319,11 @@ async function clearAllData() {
         />
       </label>
       <p class="muted small">
-        The download happens when you pick the “In-browser model” provider in
-        the side panel and press “Download &amp; load” (~2.5 GB for the default
-        Qwen3-4B Q4_K_M; cached by the browser afterwards). Closing the side
-        panel unloads the model from memory.
+        Once enabled, the side panel shows a “Download &amp; load” button for
+        it (~2.5 GB for the default Qwen3-4B Q4_K_M; cached by the browser
+        afterwards). Pick the “🖥 In-browser model” provider in the panel’s
+        selector to chat with it once loaded. Closing the side panel unloads
+        the model from memory.
       </p>
       <p class="muted small">
         Experimental packaging: the wasm runtime is excluded from default

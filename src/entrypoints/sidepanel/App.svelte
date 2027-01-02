@@ -544,7 +544,7 @@ function argsPreview(argsText: string): string {
     </div>
   {/if}
 
-  {#if settings?.localModel.enabled && settings.activeProviderId === LOCAL_PROVIDER_ID && localState.phase !== 'ready'}
+  {#if settings?.localModel.enabled && localState.phase !== 'ready'}
     <div class="setupbar" aria-live="polite">
       {#if localState.phase === 'downloading'}
         {#if localState.total > 0}
@@ -571,12 +571,18 @@ function argsPreview(argsText: string): string {
           In-browser model not loaded. The GGUF downloads once (~2.5 GB for
           the default), is cached by the browser, then runs in this panel.
         </p>
+        {#if settings.activeProviderId !== LOCAL_PROVIDER_ID}
+          <p class="muted small">
+            To chat with it, pick “🖥 {LOCAL_PROVIDER_CONFIG.name}” in the
+            provider selector above once loaded.
+          </p>
+        {/if}
         <button onclick={clickLoadLocal}>Download &amp; load</button>
       {/if}
     </div>
   {/if}
 
-  {#if settings?.localModel.enabled && settings.activeProviderId === LOCAL_PROVIDER_ID && localState.phase === 'ready'}
+  {#if settings?.localModel.enabled && localState.phase === 'ready'}
     <div class="setupbar">
       <p class="muted small">
         In-browser model loaded{localState.modelName ? ` (${localState.modelName})` : ''} —
