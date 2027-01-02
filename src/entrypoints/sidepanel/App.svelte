@@ -8,6 +8,7 @@ import { renderMarkdown } from '@/lib/markdown';
 import { runAgent, type RunEvent } from '@/lib/agent/loop';
 import { BUILD_ID } from '@/lib/build-info';
 import {
+  localRuntimeAvailable,
   LOCAL_MODEL_ID,
   LOCAL_PROVIDER_CONFIG,
   LOCAL_PROVIDER_ID,
@@ -53,6 +54,10 @@ let modelsGen = 0;
 /** Context notes (e.g. fresh grants) injected into the next run (feedback #6). */
 let contextNotes = $state<string[]>([]);
 let localState = $state<LocalModelState>(getLocalModelState());
+// Whether this build bundles the wasm runtime (opt-in packaging, D19b).
+// null = probe in flight; false = default build: configuration affordances
+// are hidden/greyed instead of promising a download that can't happen.
+let runtimePresent = $state<boolean | null>(null);
 
 function fmtMb(bytes: number): string {
   return (bytes / 1024 / 1024).toFixed(0);
@@ -105,6 +110,7 @@ onMount(() => {
 
 async function boot() {
   settings = await loadSettings();
+  runtimePresent = await localRuntimeAvailable();
   if (!settings.activeProviderId) {
     const first = settings.providers.find((p) => p.enabled && hasCredential(p));
     settings.activeProviderId = first?.id ?? settings.providers[0]?.id;
@@ -289,8 +295,15 @@ async function refreshModels() {
   }
 }
 
-function onProviderChange() {
-  refreshModels();
+function onProviderChange(e: Event) {
+  // Round-6 hunt (H): the select is one-way in Svelte 5 without bind:value,
+  // and this handler used to only refetch models — picking a provider changed
+  // the display but never the run. Persist the choice, then refetch.
+  const v = (e.currentTarget as HTMLSelectElement).value;
+  if (!settings || v === settings.activeProviderId) return;
+  settings.activeProviderId = v;
+  void saveQuietly();
+  void refreshModels();
 }
 
 function onModelChange() {
@@ -496,7 +509,7 @@ function argsPreview(argsText: string): string {
       {#each settings?.providers ?? [] as p (p.id)}
         <option value={p.id}>{p.name}{providerLabelSuffix(p)}</option>
       {/each}
-      {#if settings?.localModel.enabled}
+      {#if settings?.localModel.enabled && runtimePresent}
         <option value={LOCAL_PROVIDER_ID}>🖥 {LOCAL_PROVIDER_CONFIG.name}</option>
       {/if}
     </select>
@@ -544,7 +557,14 @@ function argsPreview(argsText: string): string {
     </div>
   {/if}
 
-  {#if settings?.localModel.enabled && localState.phase !== 'ready'}
+  {#if settings?.localModel.enabled && runtimePresent === false}
+    <div class="setupbar" aria-live="polite">
+      <p class="error small">
+        In-browser runtime is not included in this build. Rebuild with
+        <code>pnpm build:local-model</code>.
+      </p>
+    </div>
+  {:else if settings?.localModel.enabled && localState.phase !== 'ready'}
     <div class="setupbar" aria-live="polite">
       {#if localState.phase === 'downloading'}
         {#if localState.total > 0}

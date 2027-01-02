@@ -1,7 +1,18 @@
+import { existsSync } from 'node:fs';
 import { defineConfig } from 'wxt';
+
+// Whether this build bundles the wasm runtime (opt-in packaging, D19b).
+// Computed at config load: `build:local-model` copies the wasm in BEFORE
+// wxt starts, so a default build sees false and a wasm build sees true.
+// Build-time define instead of a runtime HEAD probe: no console resource
+// errors on default builds, no network round-trip per boot.
+const WASM_BUNDLED = existsSync(new URL('./public/wasm/wllama.wasm', import.meta.url));
 
 // See https://wxt.dev/api/config.html
 export default defineConfig({
+  vite: () => ({
+    define: { __WASM_BUNDLED__: JSON.stringify(WASM_BUNDLED) },
+  }),
   srcDir: 'src',
   modules: ['@wxt-dev/module-svelte'],
   manifest: {

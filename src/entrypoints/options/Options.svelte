@@ -4,6 +4,7 @@ import type { AppSettings, ProviderConfig } from '@/shared/types';
 import { loadSettings, saveSettings } from '@/lib/settings';
 import { HF_OAUTH_CLIENT_ID, runDeviceFlow } from '@/lib/auth/hf-oauth';
 import { applyTheme } from '@/lib/theme';
+import { localRuntimeAvailable } from '@/lib/local-model';
 
 let settings = $state<AppSettings | null>(null);
 let loadError = $state('');
@@ -16,8 +17,13 @@ let abortSignIn: AbortController | null = null;
 let dangerArmed = $state(false);
 let dangerInput = $state('');
 let copied = $state(false);
+// Whether this build bundles the wasm runtime (opt-in packaging, D19b).
+// false = default build: the in-browser section is greyed out and its
+// controls disabled rather than offering configuration that can't work.
+let runtimePresent = $state<boolean | null>(null);
 
 onMount(async () => {
+  runtimePresent = await localRuntimeAvailable();
   try {
     settings = await loadSettings();
   } catch (err) {
@@ -278,8 +284,15 @@ async function clearAllData() {
       </p>
     </section>
 
-    <section class="card">
+    <section class="card {runtimePresent === false ? 'card-off' : ''}">
       <div class="card-head"><h2>In-browser model (experimental)</h2></div>
+      {#if runtimePresent === false}
+        <p class="error small">
+          This build does not include the in-browser runtime — configuration
+          is disabled. Rebuild with <code>pnpm build:local-model</code> to
+          enable it.
+        </p>
+      {/if}
       <p class="muted small">
         Run a GGUF model with llama.cpp compiled to WebAssembly, inside the
         side panel — no backend, no API, no data leaving your machine.
@@ -288,6 +301,7 @@ async function clearAllData() {
         <span>Enable in-browser inference</span>
         <input
           type="checkbox"
+          disabled={runtimePresent === false}
           checked={settings.localModel.enabled}
           onchange={(e) => {
             settings.localModel.enabled = (e.currentTarget as HTMLInputElement).checked;
@@ -299,6 +313,7 @@ async function clearAllData() {
         <span>Use WebGPU acceleration (off = CPU only)</span>
         <input
           type="checkbox"
+          disabled={runtimePresent === false}
           checked={settings.localModel.webgpu}
           onchange={(e) => {
             settings.localModel.webgpu = (e.currentTarget as HTMLInputElement).checked;
@@ -310,6 +325,7 @@ async function clearAllData() {
         <span>GGUF model URL (direct file download)</span>
         <input
           type="text"
+          disabled={runtimePresent === false}
           value={settings.localModel.url}
           onchange={(e) => {
             settings.localModel.url = (e.currentTarget as HTMLInputElement).value;
@@ -426,6 +442,11 @@ async function clearAllData() {
 
   .page-head p {
     margin: 0 0 20px;
+  }
+
+  /* Greyed-out card: in-browser section on builds without the wasm runtime. */
+  .card-off {
+    opacity: 0.55;
   }
 
   .card {

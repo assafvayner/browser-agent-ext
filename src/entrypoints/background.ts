@@ -5,7 +5,7 @@
  * in the side panel.
  */
 import type { BgToPanel, PanelToBg, TabInfo, ContentRequest } from '@/shared/protocol';
-import { check, isDeniedUrl } from '@/lib/policy';
+import { check, isDeniedUrl, SCOPED_TOOLS } from '@/lib/policy';
 import { loadSettings, saveSettings } from '@/lib/settings';
 import { BUILD_ID } from '@/lib/build-info';
 import type { AppSettings } from '@/shared/types';
@@ -223,9 +223,12 @@ async function executeTool(
   const settings = await loadSettings();
   const owned = await loadAgentTabs();
 
-  // Resolve the URL of the target tab for the denylist.
+  // Resolve the URL of the target tab for the denylist. Round-6 hunt:
+  // tab-less tools (webfetch, list_tabs, …) must NOT inherit the designated
+  // tab's URL, or a tab parked on a denied origin (chrome://newtab) deadlocks
+  // every tool including the ones that could navigate away.
   let url: string | undefined;
-  if (targetTabId !== undefined) {
+  if (targetTabId !== undefined && SCOPED_TOOLS.has(name)) {
     try {
       const tab = await chrome.tabs.get(targetTabId);
       url = tab.url ?? undefined;
@@ -497,6 +500,11 @@ async function sendToContent(
 
 /* ---------------- webfetch ---------------- */
 
+/** MIME type without parameters, lowercased ('application/json; charset=x' → 'application/json'). */
+function mimeOf(contentType: string): string {
+  return (contentType.split(';')[0] ?? '').trim().toLowerCase();
+}
+
 /** Read a response body as text, cancelling once `cap` bytes are exceeded. */
 async function readCapped(res: Response, cap: number): Promise<string> {
   const reader = res.body?.getReader();
@@ -560,7 +568,9 @@ async function webfetch(url: string, maxChars: number): Promise<RunResult> {
         .trim();
     }
     text = extracted;
-  } else if (!contentType.startsWith('text/') && contentType !== 'application/json') {
+  } else if (!mimeOf(contentType).startsWith('text/') && mimeOf(contentType) !== 'application/json') {
+    // Round-6 user report: 'application/json; charset=utf-8' used to fail the
+    // bare-equality check; compare the MIME type only, parameter-stripped.
     throw new Error(`webfetch: unsupported content type ${contentType || '(unknown)'}`);
   }
 

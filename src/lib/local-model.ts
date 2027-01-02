@@ -64,16 +64,17 @@ const LOCAL_N_CTX = 4096;
 /**
  * The wasm runtime is opt-in packaging (D19): plain `pnpm build` ships
  * without it to keep artifacts small; `pnpm build:local-model` includes it.
- * Probe before importing anything so a default build fails with a clear
- * message instead of a module-load error.
+ * Build-time constant (wxt.config.ts define) rather than a runtime HEAD
+ * probe: a default build would otherwise log a failed-resource console error
+ * on every boot just to learn what we already knew.
  */
+export function localRuntimeBundled(): boolean {
+  return __WASM_BUNDLED__;
+}
+
+/** Kept async for call-site stability (panel/options probe at mount). */
 export async function localRuntimeAvailable(): Promise<boolean> {
-  try {
-    const res = await fetch(chrome.runtime.getURL(WASM_URL), { method: 'HEAD' });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  return localRuntimeBundled();
 }
 
 /**

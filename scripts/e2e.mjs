@@ -269,24 +269,34 @@ try {
   const composer = 'textarea[placeholder="Message…"]';
   await page.waitForSelector(composer, { timeout: 10000 });
 
-  // Round-6 user report: enabling in-browser inference in settings used to
-  // show no Download & load button unless the local provider was ALSO active
-  // in the panel — a chicken-and-egg. The button must appear on enable.
-  if (MODE !== 'local') {
-    let loadBtn = true;
-    try {
-      await page.waitForFunction(
-        () =>
-          Array.from(document.querySelectorAll('button')).some((b) =>
-            b.textContent?.includes('Download & load'),
-          ),
-        { timeout: 10000 },
-      );
-    } catch {
-      loadBtn = false;
-    }
-    check('Download & load visible once enabled (no provider pick needed)', loadBtn);
+  // Runtime-aware affordance check (D19b): a wasm-carrying build must show
+  // Download & load once enabled; a default build must instead signal the
+  // missing runtime and offer NO download affordance.
+  // The build flavor is known from the mode (local = wasm build), so probe
+  // nothing: wait for whichever affordance appeared and require the one the
+  // mode implies. (Fetching the wasm URL here used to log a resource error
+  // into the very console-error check it fed.)
+  let afford = '';
+  try {
+    afford = await page.evaluate(async () => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 10000) {
+        const t = document.body.innerText;
+        if (t.includes('Download & load')) return 'button';
+        if (t.includes('not included in this build')) return 'missing';
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return '';
+    });
+  } catch {
+    afford = '';
   }
+  const wantAfford = MODE === 'local' ? 'button' : 'missing';
+  check(
+    `runtime affordance matches build flavor (want ${wantAfford})`,
+    afford === wantAfford,
+    `saw '${afford}'`,
+  );
 
   if (MODE !== 'local') {
     // A keyless openai-compat provider must be usable AND say so in the UI.
