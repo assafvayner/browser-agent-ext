@@ -21,7 +21,7 @@ import {
 
 type UiItem =
   | { kind: 'user'; text: string }
-  | { kind: 'assistant'; text: string; streaming?: boolean }
+  | { kind: 'assistant'; text: string; streaming?: boolean; provenance?: string }
   | {
       kind: 'tool';
       callId: string;
@@ -39,6 +39,9 @@ let modelsLoading = $state(false);
 let modelError = $state('');
 let selectedModel = $state('');
 let items = $state<UiItem[]>([]);
+// Set per run in send(); stamps assistant items created mid-stream (the
+// initial bubble already carries its own stamp).
+let lastProvenance = '';
 let input = $state('');
 let running = $state(false);
 let abort: AbortController | null = null;
@@ -303,7 +306,21 @@ async function send() {
 
   input = '';
   items = [...items, { kind: 'user', text }];
-  items = [...items, { kind: 'assistant', text: '', streaming: true }];
+  // Provenance stamp: the reply bubble carries the provider/model/stream that
+  // produced it, stamped from the same values the loop dispatches on, so the
+  // display cannot drift from what actually ran (user report: "the display may
+  // not match the model actually being used").
+  const isLocal = provider.id === LOCAL_PROVIDER_ID;
+  const streamLabel = isLocal
+    ? `in-browser wasm${localState.phase === 'ready' ? (localState.gpu ? ' · WebGPU' : ' · CPU') : ''}`
+    : `remote · ${provider.baseUrl}`;
+  const provenance = `${provider.name} · ${selectedModel} · ${streamLabel}`;
+  lastProvenance = provenance;
+  items = [...items, { kind: 'assistant', text: '', streaming: true, provenance }];
+  console.info(
+    `[browser-agent-ext] run start (build ${BUILD_ID}): provider=${provider.id} ` +
+      `model=${selectedModel} stream=${isLocal ? 'localChatStream (in-browser)' : `chatStream -> ${provider.baseUrl}`}`,
+  );
   running = true;
   // Round-6 user report: "current tab" meant the tab the user is LOOKING at,
   // while page tools target the DESIGNATED tab. Announce the live active tab
@@ -398,7 +415,7 @@ async function send() {
           last.text += ev.text;
           items = items;
         } else {
-          items = [...items, { kind: 'assistant', text: ev.text, streaming: true }];
+          items = [...items, { kind: 'assistant', text: ev.text, streaming: true, provenance: lastProvenance }];
         }
         break;
       }
@@ -606,6 +623,9 @@ function argsPreview(argsText: string): string {
               {@html renderMarkdown(it.text)}
             {/if}
           </div>
+          {#if it.provenance}
+            <div class="prov muted small">{it.provenance}</div>
+          {/if}
         </div>
       {:else if it.kind === 'error'}
         <div class="errorline">⚠ {it.message}</div>
@@ -752,6 +772,9 @@ function argsPreview(argsText: string): string {
   }
 
   .small { font-size: 12px; }
+  /* Provenance stamp under assistant bubbles: which provider/model/stream
+     produced the reply (user report: display must not drift from runtime). */
+  .prov { margin: 2px 2px 8px; }
   .error { color: var(--error); }
   .muted { color: var(--muted); }
 

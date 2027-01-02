@@ -378,6 +378,23 @@ try {
   } catch {
     streamed = false;
   }
+  // Provenance stamp: the assistant bubble must carry the provider/model it
+  // claims to have used (display-vs-runtime drift guard).
+  let provOk = false;
+  try {
+    await page.waitForFunction(
+      () =>
+        Array.from(document.querySelectorAll('.msg:not(.user) .prov')).some((el) =>
+          /·/.test(el.textContent ?? ''),
+        ),
+      { timeout: 5000 },
+    );
+    provOk = true;
+  } catch {
+    provOk = false;
+  }
+  check('assistant bubble carries model provenance', provOk);
+
   check(
     MODE === 'local'
       ? 'in-browser model streams a reply'
